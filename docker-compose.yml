@@ -1,0 +1,59 @@
+# Local development + demo stack. Nothing except the API (8000) and demo target (5000) is published,
+# and both are bound to 127.0.0.1 only.
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: shieldforge
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: shieldforge
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shieldforge"]
+      interval: 5s
+      retries: 10
+
+  redis:
+    image: redis:7
+
+  backend:
+    build: ./backend
+    command: >
+      sh -c "python manage.py migrate --noinput &&
+             python manage.py seed_templates &&
+             python manage.py runserver 0.0.0.0:8000"
+    environment: &backend_env
+      DJANGO_DEBUG: ${DJANGO_DEBUG:-true}
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-}
+      DATABASE_URL: postgres://shieldforge:${POSTGRES_PASSWORD}@db:5432/shieldforge
+      REDIS_URL: redis://redis:6379/0
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+    volumes: ["./backend:/app"]   # dev: live code reload; `makemigrations` output lands on the host for committing
+    ports: ["127.0.0.1:8000:8000"]
+    depends_on:
+      db: {condition: service_healthy}
+      redis: {condition: service_started}
+
+  worker:
+    build: ./backend
+    command: celery -A shieldforge worker --loglevel=info
+    environment: *backend_env
+    volumes: ["./backend:/app"]
+    depends_on: [backend]
+    # Phase 2: scanners are reached over the compose network. The Docker socket is NOT mounted (Doc 02, Section 9).
+
+  zap:
+    image: ghcr.io/zaproxy/zaproxy:stable
+    command: >
+      zap.sh -daemon -host 0.0.0.0 -port 8080
+      -config api.key=${ZAP_API_KEY:?set ZAP_API_KEY in .env}
+      -config api.addrs.addr.name=.* -config api.addrs.addr.regex=true
+    # not published: only the worker reaches it
+
+  demo-target:
+    build: ./demo-target
+    ports: ["127.0.0.1:5000:5000"]   # DELIBERATELY VULNERABLE -- never expose publicly
+
+volumes:
+  pgdata:

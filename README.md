@@ -1,0 +1,57 @@
+# ShieldForge
+
+Unified web application security platform (DAST + SAST + header/cookie audit + Nmap, correlated into
+verified findings with secure-code patches). Design docs: `ShieldForge_Project_Documentation_Package_v1.1.zip`.
+
+## Status (Phase 1: foundation, verified running)
+
+| Area | State |
+|---|---|
+| Core logic (`backend/sfcore`): scope/anti-SSRF validator, ownership-verification checks, severity mapping, Security Score, fingerprints, DAST+SAST correlation with Flask/Django/PHP route resolution, patch scope + template seeds | Done, **23 unit tests pass** |
+| Django API: users + JWT (login/refresh/logout), RBAC + object-level access, projects (scope-validated registration, ownership verification), admin users/allowlist/audit-log | Running; 41-check API smoke test passes (auth, RBAC, 404 isolation, anti-SSRF, audit log) |
+| Data model: all 10 tables from Doc 05 | Done, migrations committed |
+| Frontend (Next.js 16 + React 19): login + dashboard shell, API client (in-memory access token, silent refresh) | Builds; login/refresh verified through the `/api/v1` proxy |
+| Demo target (deliberately vulnerable Flask app), Docker Compose, CI | Running locally; CI runs core tests, Django checks, OpenAPI validation and the frontend build |
+| OpenAPI contract for Squad 4's mock API | `docs/openapi.yml` (CI fails if it drifts from the code) |
+| Scanner workers (ZAP/Semgrep/Nmap/HTTPX), scans API, patch generator, reports, remaining UI screens | Phase 2-4 |
+
+## First run (local, Docker)
+
+```bash
+cp .env.example .env          # then edit the secrets
+docker compose up --build
+# in another terminal, once the backend is up:
+docker compose exec backend python manage.py bootstrap --demo
+```
+
+`bootstrap --demo` prints the Developer and Auditor passwords once; store them somewhere safe. Then:
+
+```bash
+cd frontend && npm install && npm run dev      # http://localhost:3000, proxies /api to http://127.0.0.1:8000
+```
+
+Core tests need no dependencies: `cd backend && python -m unittest discover -s tests -v`.
+
+In the Compose network the demo app is reached as `http://demo-target:5000` (not `localhost`); register it with that URL.
+After changing models run `docker compose exec backend python manage.py makemigrations` and commit the result.
+After changing API views, regenerate the contract: `docker compose exec backend python manage.py spectacular --file /tmp/s.yml` and copy it to `docs/openapi.yml`.
+
+## Deploying the free-tier pieces
+
+- **Frontend (Vercel):** import this repo, set *Root Directory* to `frontend`, add env `BACKEND_URL=https://<your-api-host>`.
+  The browser only talks to the Vercel domain (`/api/*` is rewritten to the API), so the SameSite=Strict refresh
+  cookie stays first-party.
+- **Database:** any managed Postgres (e.g. Neon or Supabase). Set `DATABASE_URL` and `DB_SSL_REQUIRE=true` on the API.
+- **API:** any container host that runs `backend/Dockerfile`. Set `DJANGO_DEBUG=false`, `DJANGO_SECRET_KEY`,
+  `DJANGO_ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS`, `DATABASE_URL`, `REDIS_URL`; run `migrate`, `seed_templates`, `bootstrap`.
+- **Scanners:** run locally via Docker Compose for the demo (decision recorded in the project notes). Do not run
+  Nmap/ZAP from a hosting provider without checking its acceptable-use policy.
+
+## Security notes
+
+- No secrets in the repo: everything comes from the environment. `.env` is git-ignored.
+- The demo target is intentionally vulnerable and bound to `127.0.0.1`. Never deploy it.
+- Lab mode (private/loopback targets) is an Admin-managed allowlist; cloud-metadata addresses are never allowed.
+- Known design risk for Phase 3: fingerprints include both the endpoint and the file path, so if a re-scan runs with one
+  tool failed (PARTIAL), a previously correlated finding hashes differently. Re-scan comparison should also match on the
+  DAST-only and SAST-only keys.

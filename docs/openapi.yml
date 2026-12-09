@@ -1,0 +1,834 @@
+openapi: 3.0.3
+info:
+  title: ShieldForge API
+  version: 1.1.0
+  description: Unified web application security platform (Doc 05 contract).
+paths:
+  /api/v1/admin/allowlist/:
+    get:
+      operationId: admin_allowlist_list
+      parameters:
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      tags:
+      - admin
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedAllowlistList'
+          description: ''
+    post:
+      operationId: admin_allowlist_create
+      tags:
+      - admin
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Allowlist'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/Allowlist'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Allowlist'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Allowlist'
+          description: ''
+  /api/v1/admin/allowlist/{id}/:
+    delete:
+      operationId: admin_allowlist_destroy
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        description: A UUID string identifying this target allowlist.
+        required: true
+      tags:
+      - admin
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
+  /api/v1/admin/audit-log/:
+    get:
+      operationId: admin_audit_log_list
+      parameters:
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      tags:
+      - admin
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedAuditLogList'
+          description: ''
+  /api/v1/admin/users/:
+    get:
+      operationId: admin_users_list
+      description: Create, list, update and disable users and roles (Admin only).
+        Users are disabled, never deleted.
+      parameters:
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      tags:
+      - admin
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedUserList'
+          description: ''
+    post:
+      operationId: admin_users_create
+      description: Create, list, update and disable users and roles (Admin only).
+        Users are disabled, never deleted.
+      tags:
+      - admin
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserCreate'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/UserCreate'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/UserCreate'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserCreate'
+          description: ''
+  /api/v1/admin/users/{id}/:
+    get:
+      operationId: admin_users_retrieve
+      description: Create, list, update and disable users and roles (Admin only).
+        Users are disabled, never deleted.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        description: A UUID string identifying this user.
+        required: true
+      tags:
+      - admin
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+          description: ''
+    patch:
+      operationId: admin_users_partial_update
+      description: Create, list, update and disable users and roles (Admin only).
+        Users are disabled, never deleted.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        description: A UUID string identifying this user.
+        required: true
+      tags:
+      - admin
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedUserUpdate'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedUserUpdate'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedUserUpdate'
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserUpdate'
+          description: ''
+  /api/v1/auth/login/:
+    post:
+      operationId: auth_login_create
+      description: Returns a 15-minute access token and sets the HttpOnly, SameSite=Strict
+        refresh cookie.
+      tags:
+      - auth
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Login'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/Login'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Login'
+        required: true
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+          description: ''
+        '401':
+          description: Invalid credentials.
+  /api/v1/auth/logout/:
+    post:
+      operationId: auth_logout_create
+      description: Revokes the refresh token and clears the cookie.
+      tags:
+      - auth
+      security:
+      - {}
+      responses:
+        '204':
+          description: No response body
+  /api/v1/auth/refresh/:
+    post:
+      operationId: auth_refresh_create
+      description: Reads the refresh cookie, blacklists it, and sets a rotated one.
+      parameters:
+      - in: header
+        name: X-Requested-With
+        schema:
+          type: string
+          enum:
+          - ShieldForge
+        description: CSRF guard; must be 'ShieldForge'.
+        required: true
+      tags:
+      - auth
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+          description: ''
+        '401':
+          description: No session or session expired.
+        '403':
+          description: Missing X-Requested-With header.
+  /api/v1/projects/:
+    get:
+      operationId: projects_list
+      parameters:
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      tags:
+      - projects
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedProjectList'
+          description: ''
+    post:
+      operationId: projects_create
+      tags:
+      - projects
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectCreate'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/ProjectCreate'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/ProjectCreate'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+          description: ''
+  /api/v1/projects/{id}/:
+    get:
+      operationId: projects_retrieve
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        description: A UUID string identifying this project.
+        required: true
+      tags:
+      - projects
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+          description: ''
+  /api/v1/projects/{id}/verify/:
+    post:
+      operationId: projects_verify_create
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        description: A UUID string identifying this project.
+        required: true
+      tags:
+      - projects
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerifyRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/VerifyRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/VerifyRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+          description: ''
+        '400':
+          description: Token not found.
+components:
+  schemas:
+    Allowlist:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        pattern:
+          type: string
+          maxLength: 255
+        is_lab_target:
+          type: boolean
+        added_by:
+          type: string
+          format: uuid
+          readOnly: true
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - added_by
+      - created_at
+      - id
+      - pattern
+    AuditLog:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        user:
+          type: string
+          format: uuid
+          nullable: true
+        user_email:
+          type: string
+          format: email
+          readOnly: true
+        action:
+          type: string
+          maxLength: 50
+        entity_type:
+          type: string
+          maxLength: 30
+        entity_id:
+          type: string
+          format: uuid
+          nullable: true
+        details:
+          nullable: true
+        ip_address:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - action
+      - created_at
+      - id
+      - user_email
+    BlankEnum:
+      enum:
+      - ''
+    LanguageEnum:
+      enum:
+      - PHP
+      - PYTHON
+      - OTHER
+      type: string
+      description: |-
+        * `PHP` - Php
+        * `PYTHON` - Python
+        * `OTHER` - Other
+    Login:
+      type: object
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+      required:
+      - email
+      - password
+    MethodEnum:
+      enum:
+      - DNS_TXT
+      - FILE_TOKEN
+      type: string
+      description: |-
+        * `DNS_TXT` - DNS_TXT
+        * `FILE_TOKEN` - FILE_TOKEN
+    PaginatedAllowlistList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Allowlist'
+    PaginatedAuditLogList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditLog'
+    PaginatedProjectList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Project'
+    PaginatedUserList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/User'
+    PatchedUserUpdate:
+      type: object
+      properties:
+        full_name:
+          type: string
+          maxLength: 120
+        role:
+          $ref: '#/components/schemas/RoleEnum'
+        is_active:
+          type: boolean
+    Project:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        name:
+          type: string
+          readOnly: true
+        target_url:
+          type: string
+          readOnly: true
+        language:
+          allOf:
+          - $ref: '#/components/schemas/LanguageEnum'
+          readOnly: true
+        repo_type:
+          allOf:
+          - $ref: '#/components/schemas/ProjectRepoTypeEnum'
+          readOnly: true
+        repo_location:
+          type: string
+          readOnly: true
+        owner:
+          type: string
+          format: uuid
+          readOnly: true
+        owner_email:
+          type: string
+          format: email
+          readOnly: true
+        verification_status:
+          allOf:
+          - $ref: '#/components/schemas/VerificationStatusEnum'
+          readOnly: true
+        verification_method:
+          allOf:
+          - $ref: '#/components/schemas/VerificationMethodEnum'
+          readOnly: true
+        verified_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        verification:
+          allOf:
+          - $ref: '#/components/schemas/VerificationInstructions'
+          nullable: true
+          readOnly: true
+      required:
+      - created_at
+      - id
+      - language
+      - name
+      - owner
+      - owner_email
+      - repo_location
+      - repo_type
+      - target_url
+      - verification
+      - verification_method
+      - verification_status
+      - verified_at
+    ProjectCreate:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 100
+        target_url:
+          type: string
+          maxLength: 255
+        language:
+          default: ''
+          oneOf:
+          - $ref: '#/components/schemas/LanguageEnum'
+          - $ref: '#/components/schemas/BlankEnum'
+        repo_type:
+          allOf:
+          - $ref: '#/components/schemas/ProjectCreateRepoTypeEnum'
+          default: NONE
+        repo_location:
+          type: string
+          default: ''
+          maxLength: 255
+        attest:
+          type: boolean
+          writeOnly: true
+      required:
+      - attest
+      - name
+      - target_url
+    ProjectCreateRepoTypeEnum:
+      enum:
+      - GIT
+      - NONE
+      type: string
+      description: |-
+        * `GIT` - GIT
+        * `NONE` - NONE
+    ProjectRepoTypeEnum:
+      enum:
+      - GIT
+      - ZIP
+      - NONE
+      type: string
+      description: |-
+        * `GIT` - Git
+        * `ZIP` - Zip
+        * `NONE` - None
+    RoleEnum:
+      enum:
+      - ADMIN
+      - DEVELOPER
+      - AUDITOR
+      type: string
+      description: |-
+        * `ADMIN` - Admin
+        * `DEVELOPER` - Developer
+        * `AUDITOR` - Auditor
+    Session:
+      type: object
+      description: 'Response of login/refresh. The refresh token is never in the body:
+        it is set as an HttpOnly cookie.'
+      properties:
+        access:
+          type: string
+        user:
+          $ref: '#/components/schemas/User'
+      required:
+      - access
+      - user
+    User:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        full_name:
+          type: string
+          maxLength: 120
+        email:
+          type: string
+          format: email
+          maxLength: 150
+        role:
+          $ref: '#/components/schemas/RoleEnum'
+        is_active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - created_at
+      - email
+      - full_name
+      - id
+    UserCreate:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        full_name:
+          type: string
+          maxLength: 120
+        email:
+          type: string
+          format: email
+          maxLength: 150
+        role:
+          $ref: '#/components/schemas/RoleEnum'
+        password:
+          type: string
+          writeOnly: true
+      required:
+      - email
+      - full_name
+      - id
+      - password
+    UserUpdate:
+      type: object
+      properties:
+        full_name:
+          type: string
+          maxLength: 120
+        role:
+          $ref: '#/components/schemas/RoleEnum'
+        is_active:
+          type: boolean
+      required:
+      - full_name
+    VerificationInstructions:
+      type: object
+      properties:
+        dns_txt:
+          $ref: '#/components/schemas/_DnsTxt'
+        file_token:
+          $ref: '#/components/schemas/_FileToken'
+      required:
+      - dns_txt
+      - file_token
+    VerificationMethodEnum:
+      enum:
+      - DNS_TXT
+      - FILE_TOKEN
+      - LAB_ALLOWLIST
+      type: string
+      description: |-
+        * `DNS_TXT` - Dns Txt
+        * `FILE_TOKEN` - File Token
+        * `LAB_ALLOWLIST` - Lab Allowlist
+    VerificationStatusEnum:
+      enum:
+      - UNVERIFIED
+      - VERIFIED
+      - LAB_MODE
+      type: string
+      description: |-
+        * `UNVERIFIED` - Unverified
+        * `VERIFIED` - Verified
+        * `LAB_MODE` - Lab Mode
+    VerifyRequest:
+      type: object
+      properties:
+        method:
+          $ref: '#/components/schemas/MethodEnum'
+      required:
+      - method
+    _DnsTxt:
+      type: object
+      properties:
+        name:
+          type: string
+        value:
+          type: string
+      required:
+      - name
+      - value
+    _FileToken:
+      type: object
+      properties:
+        path:
+          type: string
+        content:
+          type: string
+      required:
+      - content
+      - path
+  securitySchemes:
+    jwtAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
