@@ -2,6 +2,7 @@
 # and both are bound to 127.0.0.1 only.
 services:
   db:
+    restart: unless-stopped
     image: postgres:16
     environment:
       POSTGRES_USER: shieldforge
@@ -14,9 +15,11 @@ services:
       retries: 10
 
   redis:
+    restart: unless-stopped
     image: redis:7
 
   backend:
+    restart: unless-stopped
     build: ./backend
     command: >
       sh -c "python manage.py migrate --noinput &&
@@ -36,6 +39,7 @@ services:
       redis: {condition: service_started}
 
   worker:
+    restart: unless-stopped
     build: ./backend
     command: celery -A shieldforge worker --loglevel=info
     environment: *backend_env
@@ -44,6 +48,7 @@ services:
     # Phase 2: scanners are reached over the compose network. The Docker socket is NOT mounted (Doc 02, Section 9).
 
   zap:
+    restart: unless-stopped
     image: ghcr.io/zaproxy/zaproxy:stable
     command: >
       zap.sh -daemon -host 0.0.0.0 -port 8080
@@ -52,6 +57,7 @@ services:
     # not published: only the worker reaches it
 
   demo-target:
+    restart: unless-stopped
     build: ./demo-target
     ports: ["127.0.0.1:5000:5000"]   # DELIBERATELY VULNERABLE -- never expose publicly
 

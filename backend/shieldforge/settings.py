@@ -104,6 +104,20 @@ REST_FRAMEWORK = {
     "PAGE_SIZE": 50,
     "DEFAULT_THROTTLE_CLASSES": ["rest_framework.throttling.UserRateThrottle"],
     "DEFAULT_THROTTLE_RATES": {"user": "600/min", "login": "10/min", "refresh": "60/min"},
+    # How many reverse proxies in front of the API append to X-Forwarded-For. 0 = ignore the header and use
+    # REMOTE_ADDR. DRF's default (None) trusts the client-supplied header, which lets anyone dodge rate limits.
+    "NUM_PROXIES": int(os.environ.get("TRUSTED_PROXY_COUNT", "0")),
+}
+TRUSTED_PROXY_COUNT = REST_FRAMEWORK["NUM_PROXIES"]
+
+# Throttle counters must be shared by all API processes (gunicorn workers), so use Redis when available.
+REDIS_URL = os.environ.get("REDIS_URL", "")
+CACHES = {
+    "default": (
+        {"BACKEND": "django.core.cache.backends.redis.RedisCache", "LOCATION": REDIS_URL, "KEY_PREFIX": "sf"}
+        if REDIS_URL
+        else {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}
+    )
 }
 
 SPECTACULAR_SETTINGS = {
@@ -132,7 +146,7 @@ GIT_HOST_ALLOWLIST = env_list("GIT_HOST_ALLOWLIST", "github.com,gitlab.com,bitbu
 CORS_ALLOWED_ORIGINS = env_list("CORS_ALLOWED_ORIGINS", "")
 CORS_ALLOW_CREDENTIALS = False
 
-CELERY_BROKER_URL = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
+CELERY_BROKER_URL = REDIS_URL or "redis://localhost:6379/0"
 CELERY_RESULT_BACKEND = CELERY_BROKER_URL
 CELERY_TASK_SERIALIZER = "json"
 CELERY_ACCEPT_CONTENT = ["json"]

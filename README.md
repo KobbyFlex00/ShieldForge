@@ -7,7 +7,7 @@ verified findings with secure-code patches). Design docs: `ShieldForge_Project_D
 
 | Area | State |
 |---|---|
-| Core logic (`backend/sfcore`): scope/anti-SSRF validator, ownership-verification checks, severity mapping, Security Score, fingerprints, DAST+SAST correlation with Flask/Django/PHP route resolution, patch scope + template seeds | Done, **23 unit tests pass** |
+| Core logic (`backend/sfcore`): scope/anti-SSRF validator, ownership-verification checks, severity mapping, Security Score, fingerprints, DAST+SAST correlation with Flask/Django/PHP route resolution, re-scan/regression matching, patch scope + template seeds | Done, **34 unit tests pass** |
 | Django API: users + JWT (login/refresh/logout), RBAC + object-level access, projects (scope-validated registration, ownership verification), admin users/allowlist/audit-log | Running; 41-check API smoke test passes (auth, RBAC, 404 isolation, anti-SSRF, audit log) |
 | Data model: all 10 tables from Doc 05 | Done, migrations committed |
 | Frontend (Next.js 16 + React 19): login + dashboard shell, API client (in-memory access token, silent refresh) | Builds; login/refresh verified through the `/api/v1` proxy |
@@ -52,6 +52,8 @@ After changing API views, regenerate the contract: `docker compose exec backend 
 - No secrets in the repo: everything comes from the environment. `.env` is git-ignored.
 - The demo target is intentionally vulnerable and bound to `127.0.0.1`. Never deploy it.
 - Lab mode (private/loopback targets) is an Admin-managed allowlist; cloud-metadata addresses are never allowed.
-- Known design risk for Phase 3: fingerprints include both the endpoint and the file path, so if a re-scan runs with one
-  tool failed (PARTIAL), a previously correlated finding hashes differently. Re-scan comparison should also match on the
-  DAST-only and SAST-only keys.
+- Re-scans that end PARTIAL are handled by `sfcore/regression.py`: findings also match on a DAST-only key
+  (CWE family + endpoint + parameter) and a SAST-only key (CWE family + file). A finding becomes VERIFIED_FIXED only
+  when every tool that originally reported it ran successfully and none of its keys match; otherwise it stays FIX_CLAIMED.
+- Rate limiting and audit IPs trust `X-Forwarded-For` only for `TRUSTED_PROXY_COUNT` hops (default 0). Set it to the
+  number of proxies in front of the hosted API (e.g. 2 for Vercel + the host's load balancer).

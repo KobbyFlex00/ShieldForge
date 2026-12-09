@@ -30,6 +30,7 @@ class Command(BaseCommand):
                     pw = secrets.token_urlsafe(14)
                     User.objects.create_user(email=addr, password=pw, full_name=f"Demo {who.title()}", role=role)
                     self.stdout.write(f"{addr} / {pw}   (shown once)")
-            for pattern in ("localhost", "demo-target"):
-                TargetAllowlist.objects.get_or_create(pattern=pattern, defaults={"is_lab_target": True})
-            self.stdout.write(self.style.SUCCESS("Lab targets allowlisted: localhost, demo-target."))
+            # Only the demo app's Compose hostname. "localhost" is NOT allowlisted: inside the containers it is the
+            # scanner's own loopback, so a lab project on localhost:8000 would point ShieldForge at itself.
+            TargetAllowlist.objects.get_or_create(pattern="demo-target", defaults={"is_lab_target": True})
+            self.stdout.write(self.style.SUCCESS("Lab target allowlisted: demo-target (use http://demo-target:5000)."))

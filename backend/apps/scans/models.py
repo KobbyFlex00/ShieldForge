@@ -4,6 +4,7 @@ import uuid
 from django.conf import settings
 from django.db import models
 from django.db.models import Q
+from django.utils import timezone
 
 
 class Severity(models.TextChoices):
@@ -36,19 +37,21 @@ class ScanJob(models.Model):
     scan_types = models.JSONField()  # e.g. ["DAST", "SAST", "HEADERS", "NMAP"]
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.QUEUED)
     security_score = models.IntegerField(null=True, blank=True)
+    # started_at stays NULL while QUEUED, so history is ordered by creation time instead.
+    created_at = models.DateTimeField(default=timezone.now, editable=False)
     started_at = models.DateTimeField(null=True, blank=True)
     completed_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         db_table = "scan_jobs"
-        ordering = ["-started_at"]
+        ordering = ["-created_at"]
         constraints = [
             models.CheckConstraint(
                 condition=Q(security_score__isnull=True) | (Q(security_score__gte=0) & Q(security_score__lte=100)),
                 name="scan_jobs_score_0_100",
             )
         ]
-        indexes = [models.Index(fields=["project", "-started_at"], name="idx_scan_jobs_project")]
+        indexes = [models.Index(fields=["project", "-created_at"], name="idx_scan_jobs_project")]
 
 
 class ScanToolRun(models.Model):
