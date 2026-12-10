@@ -169,6 +169,18 @@ def list_files(rel, max_files=20000):
     return out
 
 
+def read_file(rel, file_path, max_bytes=512 * 1024):
+    """Text of one file inside a workspace; '' if missing, too large, or outside the workspace."""
+    try:
+        path = abs_path(f"{rel}/{file_path}")
+        if os.path.islink(path) or os.path.getsize(path) > max_bytes:
+            return ""
+        with open(path, encoding="utf-8", errors="replace", newline="") as fh:
+            return fh.read()
+    except (OSError, SourceError):
+        return ""
+
+
 def read_lines(rel, file_path, start, end, context=0):
     """Source lines [start-context, end+context] (1-based) of a file inside a workspace; '' if unavailable."""
     try:

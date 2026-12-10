@@ -708,3 +708,48 @@ class NmapRunnerTests(Base):
         scan, _ = self.run_nmap(client_factory=fake_nmap())
         dast = [v for v in scan.vulnerabilities.all() if set(v.source_tools) & {"ZAP", "HEADERS"}]
         self.assertEqual(dast, [])
+
+
+# ---------------------------------------------------------------------------------------------- Phase 3 batch 1
+class PatchGenerationTests(SemgrepAndCorrelationTests):
+    """Runs the real pipeline (fake ZAP + Semgrep transports) and checks the attached patches."""
+
+    def setUp(self):
+        super().setUp()
+        from django.core.management import call_command
+        call_command("seed_templates", verbosity=0)
+
+    def test_patches_attached_to_supported_findings(self):
+        scan = self.run_pipeline(self.ZAP_ALERTS)
+        sqli = scan.vulnerabilities.get(cwe_id="CWE-89", parameter="username")
+        self.assertIn("--- a/app.py\n+++ b/app.py\n", sqli.remediation_patch)
+        # DEMO_APP does not import sqlite3, so the driver-neutral %s placeholder style is used
+        self.assertIn('+    query = "SELECT id FROM users WHERE username = %s AND password = %s"', sqli.remediation_patch)
+        self.assertIn("+    row = db.execute(query, (username, password)).fetchone()", sqli.remediation_patch)
+        self.assertTrue(sqli.remediation_guidance.startswith("Auto-generated patch: Builds the SQL text"))
+        xss = scan.vulnerabilities.get(cwe_id="CWE-79", parameter="q")
+        self.assertIn('+    return "<p>Results for " + html.escape(q) + "</p>"', xss.remediation_patch)
+        self.assertIn("+import html", xss.remediation_patch)
+        cookie = scan.vulnerabilities.get(cwe_id="CWE-614", parameter="session")
+        self.assertIn('secure=True, httponly=True, samesite="Lax")', cookie.remediation_patch)
+        # SAST-only findings are patched too
+        self.assertIn("html.escape(username)", scan.vulnerabilities.get(cwe_id="CWE-79", line_number=18).remediation_patch)
+        # Findings without a source location never get a patch (Doc 02 s.6)
+        self.assertIsNone(scan.vulnerabilities.get(cwe_id="CWE-352").remediation_patch)
+        r = self.client_for(self.aud).get(f"/api/v1/scans/{scan.id}/findings/?severity=critical")
+        self.assertTrue(all(f["remediation_patch"] for f in r.data["results"]))
+
+    def test_unsupported_shape_gets_template_guidance_not_a_patch(self):
+        odd = [semgrep_result("sf-python-sqli", "CWE-89", "ERROR", 10, "SQL Injection")]  # line 10: no execute()
+        scan = self.run_pipeline([], results=odd, types=("SAST",))
+        v = scan.vulnerabilities.get(cwe_id="CWE-89")
+        self.assertIsNone(v.remediation_patch)
+        self.assertIn("No automatic patch for this code shape. Secure pattern (Use parameterized queries)",
+                      v.remediation_guidance)
+
+    def test_patch_crash_does_not_fail_the_scan(self):
+        from sfcore import patcher
+        with mock.patch.object(patcher, "generate", side_effect=RuntimeError("boom")):
+            scan = self.run_pipeline(self.ZAP_ALERTS)
+        self.assertEqual(scan.status, "COMPLETED")
+        self.assertFalse(scan.vulnerabilities.exclude(remediation_patch=None).exists())

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from datetime import timedelta
 
 from celery.exceptions import SoftTimeLimitExceeded
@@ -10,11 +11,11 @@ from django.utils import timezone
 
 from apps.accounts.models import AuditLog
 from apps.projects.serializers import lab_entries
-from sfcore import correlation, regression, scope, scoring
+from sfcore import correlation, patch_scope, patcher, regression, scope, scoring
 from sfcore.fingerprint import fingerprint
 from sfcore.severity import max_severity, promote_if_correlated, rank
 
-from .models import ScanJob, ScanToolRun, Vulnerability
+from .models import RemediationTemplate, ScanJob, ScanToolRun, Vulnerability
 
 log = logging.getLogger(__name__)
 
@@ -195,3 +196,45 @@ def finish_sast(scan, prev_index):
     except Exception:  # noqa: BLE001
         log.exception("Correlation failed for scan %s; recording SAST findings uncorrelated", scan.id)
         correlate_and_record(scan, prev_index, use_correlation=False)
+    try:
+        attach_patches(scan)
+    except Exception:  # noqa: BLE001 - patches are an extra; their failure must not fail the scan
+        log.exception("Patch generation failed for scan %s", scan.id)
+
+
+# ------------------------------------------------------------------ patch generation (Doc 02 s.6, Doc 03 phase 4)
+EXT_LANGUAGE = {".py": "PYTHON", ".php": "PHP"}
+
+
+def attach_patches(scan):
+    """Attach a Git-style diff of the developer's own code to each supported finding that has a source
+    location. Unsupported shapes get the template library's secure pattern as written guidance instead
+    (remediation_patch stays NULL). Runs while the scan's source workspace still exists."""
+    from apps.projects import source
+    run = scan.tool_runs.filter(tool="SEMGREP", status=ScanToolRun.Status.COMPLETED).first()
+    if run is None or not isinstance(run.raw_output, dict) or not run.raw_output.get("workspace"):
+        return 0
+    workspace = run.raw_output["workspace"]
+    templates = {(t.cwe_id, t.language): t for t in RemediationTemplate.objects.all()}
+    texts, made = {}, 0
+    for v in scan.vulnerabilities.filter(remediation_patch__isnull=True).exclude(file_path="").exclude(line_number=None):
+        language = EXT_LANGUAGE.get(os.path.splitext(v.file_path)[1].lower(), (v.language or "").upper())
+        if not patch_scope.is_patchable(v.cwe_id, language):
+            continue
+        if v.file_path not in texts:
+            texts[v.file_path] = source.read_file(workspace, v.file_path)
+        patch = patcher.generate(v.cwe_id, language, v.file_path, texts[v.file_path], v.line_number)
+        tpl = templates.get((patch_scope.canonical_cwe(v.cwe_id), language))
+        if patch is not None:
+            v.remediation_patch = patch.diff
+            note = "Auto-generated patch: " + patch.summary + (f" {tpl.explanation}" if tpl else "")
+            made += 1
+        elif tpl is not None:
+            note = (f"No automatic patch for this code shape. Secure pattern ({tpl.title}):\n"
+                    f"{tpl.secure_template}\n{tpl.explanation}")
+        else:
+            continue
+        if note not in (v.remediation_guidance or ""):
+            v.remediation_guidance = note + ("\n\n" + v.remediation_guidance if v.remediation_guidance else "")
+        v.save(update_fields=["remediation_patch", "remediation_guidance", "updated_at"])
+    return made
