@@ -1,5 +1,11 @@
 # Local development + demo stack. Nothing except the API (8000) and demo target (5000) is published,
 # and both are bound to 127.0.0.1 only.
+#
+# Networks (Doc 02, Section 9):
+#   core  - internal (no internet): Postgres, Redis, API, worker. Scanners are NOT on it, so ZAP and the
+#           demo target can never reach the database or Redis.
+#   scan  - scanners and scan targets: ZAP, the demo target, plus the API/worker that drive them.
+# The Docker socket is never mounted anywhere.
 services:
   db:
     restart: unless-stopped
@@ -9,6 +15,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: shieldforge
     volumes: [pgdata:/var/lib/postgresql/data]
+    networks: [core]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U shieldforge"]
       interval: 5s
@@ -17,6 +24,7 @@ services:
   redis:
     restart: unless-stopped
     image: redis:7
+    networks: [core]
 
   backend:
     restart: unless-stopped
@@ -32,8 +40,16 @@ services:
       REDIS_URL: redis://redis:6379/0
       ADMIN_EMAIL: ${ADMIN_EMAIL:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ZAP_URL: http://zap:8080
+      ZAP_API_KEY: ${ZAP_API_KEY:?set ZAP_API_KEY in .env}
+      ZAP_SPIDER_MINUTES: ${ZAP_SPIDER_MINUTES:-2}
+      ZAP_ASCAN_MINUTES: ${ZAP_ASCAN_MINUTES:-8}
+      ZAP_MAX_RPS: ${ZAP_MAX_RPS:-25}
+      ZAP_THREADS_PER_HOST: ${ZAP_THREADS_PER_HOST:-2}
+      ZAP_SCAN_POLICY: ${ZAP_SCAN_POLICY:-}
     volumes: ["./backend:/app"]   # dev: live code reload; `makemigrations` output lands on the host for committing
     ports: ["127.0.0.1:8000:8000"]
+    networks: [core, scan]        # scan: resolves targets for the scope checks at registration and trigger
     depends_on:
       db: {condition: service_healthy}
       redis: {condition: service_started}
@@ -44,8 +60,8 @@ services:
     command: celery -A shieldforge worker --loglevel=info
     environment: *backend_env
     volumes: ["./backend:/app"]
+    networks: [core, scan]
     depends_on: [backend]
-    # Phase 2: scanners are reached over the compose network. The Docker socket is NOT mounted (Doc 02, Section 9).
 
   zap:
     restart: unless-stopped
@@ -54,12 +70,24 @@ services:
       zap.sh -daemon -host 0.0.0.0 -port 8080
       -config api.key=${ZAP_API_KEY:?set ZAP_API_KEY in .env}
       -config api.addrs.addr.name=.* -config api.addrs.addr.regex=true
-    # not published: only the worker reaches it
+    networks: [scan]              # not published: only the worker reaches it; cannot reach db/redis
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 2g
 
   demo-target:
     restart: unless-stopped
     build: ./demo-target
     ports: ["127.0.0.1:5000:5000"]   # DELIBERATELY VULNERABLE -- never expose publicly
+    networks: [scan]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+
+networks:
+  core:
+    internal: true
+  scan: {}
 
 volumes:
   pgdata:

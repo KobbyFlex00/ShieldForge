@@ -7,15 +7,17 @@ verified findings with secure-code patches). Design docs: `ShieldForge_Project_D
 
 | Area | State |
 |---|---|
-| Core logic (`backend/sfcore`): scope/anti-SSRF validator, ownership-verification checks, severity mapping, Security Score, fingerprints, DAST+SAST correlation with Flask/Django/PHP route resolution, re-scan/regression matching, header/cookie audit rules, patch scope + template seeds | Done, **41 unit tests pass** |
+| Core logic (`backend/sfcore`): scope/anti-SSRF validator, ownership-verification checks, severity mapping, Security Score, fingerprints, DAST+SAST correlation with Flask/Django/PHP route resolution, re-scan/regression matching, header/cookie audit rules, ZAP alert normalization, patch scope + template seeds | Done, **51 unit tests pass** |
 | Django API: users + JWT (login/refresh/logout), RBAC + object-level access, projects (scope-validated registration, ownership verification), admin users/allowlist/audit-log | Running; 41-check API smoke test passes (auth, RBAC, 404 isolation, anti-SSRF, audit log) |
 | Data model: all 10 tables from Doc 05 | Done, migrations committed |
 | Frontend (Next.js 16 + React 19): login + dashboard shell, API client (in-memory access token, silent refresh) | Builds; login/refresh verified through the `/api/v1` proxy |
 | Demo target (deliberately vulnerable Flask app), Docker Compose, CI | Running locally; CI runs core tests, Django checks, OpenAPI validation and the frontend build |
 | OpenAPI contract for Squad 4's mock API | `docs/openapi.yml` (CI fails if it drifts from the code) |
-| Scans API (trigger, history, detail, findings, header-audits) + Celery pipeline with per-tool status, scope re-check at scan start, IP-pinned fetch with redirect re-validation, one active scan per project | Done (Phase 2 batch 1), **24 Django tests** |
+| Scans API (trigger, history, detail, findings, header-audits) + Celery pipeline with per-tool status, scope re-check at scan start, IP-pinned fetch with redirect re-validation, one active scan per project | Done (Phase 2 batch 1), **32 Django tests** |
 | HTTP header/cookie auditor (HEADERS tool) | Done; finds the demo app's insecure session cookie and missing headers |
-| ZAP (batch 2), Semgrep + source intake (batch 3), Nmap (batch 4); patch generator, reports, remaining UI screens | Next. Until built, those tools fail cleanly and scans end PARTIAL |
+| OWASP ZAP (DAST): spider + active scan confined to a per-scan context, rate-limited (requests/s, threads, time caps), one ZAP scan at a time, evidence with cookie values redacted | Done (batch 2); finds the demo app's SQL injection and XSS in about 2 minutes |
+| Network isolation: Postgres/Redis on an internal `core` network; ZAP and scan targets on `scan` only (verified: cannot reach db/redis); scanner containers drop all capabilities | Done (batch 2) |
+| Semgrep + source intake (batch 3), Nmap (batch 4); patch generator, reports, remaining UI screens | Next. Until built, those tools fail cleanly and scans end PARTIAL |
 
 ## First run (local, Docker)
 

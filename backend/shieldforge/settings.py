@@ -141,6 +141,15 @@ REFRESH_COOKIE_NAME = "sf_refresh"
 REFRESH_COOKIE_SECURE = env_bool("REFRESH_COOKIE_SECURE", not DEBUG)
 REFRESH_COOKIE_PATH = "/api/v1/auth/"
 
+# OWASP ZAP (DAST). Defaults keep a scan of a small app to roughly 10 minutes and stay polite to the target.
+ZAP_URL = os.environ.get("ZAP_URL", "http://zap:8080")
+ZAP_API_KEY = os.environ.get("ZAP_API_KEY", "")
+ZAP_SPIDER_MINUTES = int(os.environ.get("ZAP_SPIDER_MINUTES", "2"))
+ZAP_ASCAN_MINUTES = int(os.environ.get("ZAP_ASCAN_MINUTES", "8"))
+ZAP_MAX_RPS = int(os.environ.get("ZAP_MAX_RPS", "25"))  # requests per second to the target
+ZAP_THREADS_PER_HOST = int(os.environ.get("ZAP_THREADS_PER_HOST", "2"))
+ZAP_SCAN_POLICY = os.environ.get("ZAP_SCAN_POLICY", "")  # empty = ZAP's Default Policy
+
 # Source intake: only these Git hosts may be cloned (Doc 02, Section 8).
 GIT_HOST_ALLOWLIST = env_list("GIT_HOST_ALLOWLIST", "github.com,gitlab.com,bitbucket.org")
 

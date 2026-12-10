@@ -2,7 +2,7 @@
 from unittest import mock
 
 import httpx
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from apps.accounts.models import AuditLog, Role, User
@@ -23,6 +23,7 @@ def fake_fetch(target, lab, **_):
     return http.FetchResult(url=target.url + "/", status=200, headers=DEMO_HEADERS, hops=[target.url])
 
 
+@override_settings(ZAP_API_KEY="")  # tests must never drive the real ZAP container
 class Base(TestCase):
     @classmethod
     def setUpTestData(cls):
@@ -117,12 +118,13 @@ class PipelineTests(Base):
             tasks.run_scan(scan_id)
         return ScanJob.objects.get(id=scan_id)
 
-    def test_full_scan_is_partial_until_other_tools_exist(self):
+    def test_full_scan_is_partial_when_some_tools_fail(self):
         scan = self.run_scan()
         self.assertEqual(scan.status, "PARTIAL")
         runs = dict(scan.tool_runs.values_list("tool", "status"))
         self.assertEqual(runs["HEADERS"], "COMPLETED")
         self.assertEqual({runs[t] for t in ("ZAP", "SEMGREP", "NMAP")}, {"FAILED"})
+        self.assertIn("ZAP is not configured", scan.tool_runs.get(tool="ZAP").error_message)
         cookie = scan.vulnerabilities.get(parameter="session")
         self.assertEqual((cookie.severity, cookie.cwe_id, cookie.source_tools), ("HIGH", "CWE-614", ["HEADERS"]))
         self.assertNotIn("anon-secret", str(cookie.http_evidence))
@@ -234,3 +236,133 @@ class PinnedFetchTests(TestCase):
     def test_redact(self):
         out = headers_tool.redact([("Set-Cookie", "sid=topsecret; HttpOnly"), ("Server", "x")])
         self.assertEqual(out, [["Set-Cookie", "sid=<redacted>; HttpOnly"], ["Server", "x"]])
+
+
+class FakeZap:
+    """In-memory stand-in for the ZAP REST API (records calls; spider/ascan finish immediately)."""
+
+    def __init__(self, ascan_status=100, alerts=None):
+        self.calls, self.rules, self.ascan_status = [], [], ascan_status
+        self.alerts = alerts if alerts is not None else [
+            {"pluginId": "40018", "alert": "SQL Injection - SQLite", "risk": "High", "confidence": "Medium",
+             "cweid": "89", "url": "http://demo-target:5000/login", "param": "username", "method": "POST",
+             "messageId": "5", "attack": "'", "tags": {"OWASP_2021_A03": "x"}},
+            {"pluginId": "10010", "alert": "Cookie No HttpOnly Flag", "risk": "Low", "confidence": "Medium",
+             "cweid": "1004", "url": "http://demo-target:5000/", "param": "session", "messageId": "1"},
+        ]
+
+    def __call__(self, request):
+        op = request.url.path.strip("/").split("/", 1)[1]  # JSON/<op>/ -> <op>
+        q = dict(request.url.params)
+        self.calls.append((op, q))
+        data = {
+            "core/action/newSession": {"Result": "OK"},
+            "network/view/getRateLimitRules": {"getRateLimitRules": [{"description": d} for d in self.rules]},
+            "context/action/newContext": {"contextId": "3"},
+            "spider/action/scan": {"scan": "0"}, "spider/view/status": {"status": "100"},
+            "spider/view/results": {"results": ["http://demo-target:5000/", "http://demo-target:5000/login"]},
+            "pscan/view/recordsToScan": {"recordsToScan": "0"},
+            "ascan/action/scan": {"scan": "1"}, "ascan/view/status": {"status": str(self.ascan_status)},
+            "core/view/alerts": {"alerts": self.alerts if q.get("start") == "0" else []},
+            "core/view/message": {"message": {"requestHeader": "POST /login HTTP/1.1\r\nCookie: session=secretval",
+                                              "responseHeader": "HTTP/1.1 500 INTERNAL SERVER ERROR"}},
+        }.get(op, {"Result": "OK"})
+        if op == "network/action/addRateLimitRule":
+            self.rules.append(q["description"])
+        if op == "network/action/removeRateLimitRule":
+            self.rules.remove(q["description"])
+        return httpx.Response(200, json=data)
+
+    def ops(self):
+        return [op for op, _ in self.calls]
+
+
+@mock.patch("apps.scans.tools.zap.sleep", lambda s: None)
+class ZapRunnerTests(Base):
+    def make_scan(self, types=("DAST", "HEADERS")):
+        from . import services
+        scan = services.create_scan(self.project, self.dev, list(types))
+        return scan, services.previous_index(scan)
+
+    def run_zap(self, fake, scan_types=("DAST", "HEADERS")):
+        from .tools import zap
+        scan, prev = self.make_scan(scan_types)
+        factory = lambda: httpx.Client(base_url="http://zap:8080", transport=httpx.MockTransport(fake))
+        raw = zap.run(run=None, scan=scan, target=PUBLIC, lab=[], prev_index=prev, client_factory=factory)
+        return scan, raw
+
+    def test_full_flow_records_findings_with_safety_controls(self):
+        fake = FakeZap()
+        scan, raw = self.run_zap(fake)
+        ops = fake.ops()
+        self.assertEqual(ops[0], "core/action/newSession")  # fresh session: no alerts from earlier scans
+        self.assertLess(ops.index("network/action/addRateLimitRule"), ops.index("spider/action/scan"))
+        self.assertLess(ops.index("spider/action/scan"), ops.index("ascan/action/scan"))
+        self.assertEqual(fake.rules, [])  # rate-limit rule removed afterwards
+        params = dict(fake.calls)
+        self.assertEqual(params["spider/action/scan"]["contextName"], f"sf-{scan.id}")
+        self.assertEqual(params["spider/action/scan"]["subtreeOnly"], "true")
+        self.assertEqual(params["ascan/action/scan"]["contextId"], "3")
+        self.assertEqual(params["context/action/includeInContext"]["regex"], r"^http://demo\-target:5000(?:[/?#].*)?$")
+        self.assertEqual(params["network/action/addRateLimitRule"]["matchString"], "demo-target")
+        for opt in ("spider/action/setOptionMaxDuration", "ascan/action/setOptionMaxScanDurationInMins",
+                    "ascan/action/setOptionThreadPerHost"):
+            self.assertIn(opt, ops)
+        sqli = scan.vulnerabilities.get(cwe_id="CWE-89")
+        self.assertEqual((sqli.severity, sqli.parameter, sqli.source_tools, sqli.language), ("HIGH", "username", ["ZAP"], "PYTHON"))
+        self.assertNotIn("secretval", str(sqli.http_evidence))
+        # Cookie alert is left to the HEADERS tool when it is part of the scan
+        self.assertFalse(scan.vulnerabilities.filter(cwe_id="CWE-1004").exists())
+        self.assertEqual((raw["alerts_total"], raw["findings_recorded"], raw["spider"]["urls_found"]), (2, 1, 2))
+
+    def test_cookie_alert_kept_when_headers_tool_not_selected(self):
+        scan, _ = self.run_zap(FakeZap(), scan_types=("DAST",))
+        self.assertTrue(scan.vulnerabilities.filter(cwe_id="CWE-1004").exists())
+
+    def test_stale_rate_limit_rules_are_cleaned(self):
+        fake = FakeZap()
+        fake.rules = ["sf-old-crashed-scan", "someone-else"]
+        self.run_zap(fake)
+        self.assertEqual(fake.rules, ["someone-else"])
+
+    def test_ascan_over_budget_is_stopped(self):
+        from .tools import zap
+        fake = FakeZap(ascan_status=40)
+        clock = iter(range(0, 10**6, 1000))  # every reading jumps 1000 s
+        with mock.patch.object(zap.time, "monotonic", lambda: next(clock)):
+            scan, raw = self.run_zap(fake)
+        self.assertIn("ascan/action/stop", fake.ops())
+        self.assertEqual(raw["active_scan"], {"percent": 40, "completed": False})
+
+    def test_unreachable_or_wrong_key_is_a_clean_tool_error(self):
+        from .services import ToolError
+        def refuse(request):
+            raise httpx.RemoteProtocolError("Server disconnected without sending a response.")
+        with self.assertRaisesRegex(ToolError, "not reachable or rejected the API key"):
+            self.run_zap(refuse)
+
+    def test_busy_lock_is_a_clean_tool_error(self):
+        from django.core.cache import cache
+        from .services import ToolError
+        from .tools import zap
+        cache.set(zap.LOCK_KEY, "other-scan", 60)
+        try:
+            with mock.patch.object(zap, "LOCK_WAIT", 0), self.assertRaisesRegex(ToolError, "busy"):
+                self.run_zap(FakeZap())
+        finally:
+            cache.delete(zap.LOCK_KEY)
+
+    def test_lock_released_after_run(self):
+        from django.core.cache import cache
+        from .tools import zap
+        self.run_zap(FakeZap())
+        self.assertIsNone(cache.get(zap.LOCK_KEY))
+
+    def test_context_regex_does_not_match_lookalike_hosts(self):
+        import re
+        from .tools.zap import context_regex
+        rx = re.compile(context_regex("http://demo-target:5000"))
+        self.assertTrue(rx.match("http://demo-target:5000/login?x=1"))
+        self.assertTrue(rx.match("http://demo-target:5000"))
+        for bad in ("http://demo-target:50001/", "http://demo-target:5000.evil.com/", "http://evil.com/?u=http://demo-target:5000"):
+            self.assertIsNone(rx.match(bad), bad)
