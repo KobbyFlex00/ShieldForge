@@ -620,6 +620,71 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaginatedHeaderAuditList'
           description: ''
+  /api/v1/scans/{id}/report/json/:
+    get:
+      operationId: scans_report_json_retrieve
+      description: JSON export of the same report (schema_version 1.0), with every
+        finding, its evidence and patch. Downloaded as a file. Audit-logged.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        description: A UUID string identifying this scan job.
+        required: true
+      tags:
+      - scans
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          description: Scan not found.
+        '409':
+          description: Scan still running.
+  /api/v1/scans/{id}/report/pdf/:
+    get:
+      operationId: scans_report_pdf_retrieve
+      description: Executive and technical PDF audit report. Finding statuses and
+        the Security Score are as of generation time. Audit-logged.
+      parameters:
+      - in: query
+        name: format
+        schema:
+          type: string
+          enum:
+          - json
+          - pdf
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        description: A UUID string identifying this scan job.
+        required: true
+      tags:
+      - scans
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+          description: ''
+        '404':
+          description: Scan not found.
+        '409':
+          description: Scan still running.
   /api/v1/scans/{id}/services/:
     get:
       operationId: scans_services_list

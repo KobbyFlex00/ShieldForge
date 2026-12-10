@@ -104,7 +104,8 @@ REST_FRAMEWORK = {
     "PAGE_SIZE": 50,
     "DEFAULT_THROTTLE_CLASSES": ["rest_framework.throttling.UserRateThrottle"],
     "DEFAULT_THROTTLE_RATES": {"user": "600/min", "login": "10/min", "refresh": "60/min",
-                               "scan_trigger": "10/min", "source_upload": "10/min"},
+                               "scan_trigger": "10/min", "source_upload": "10/min",
+                               "report": "30/min"},
     # How many reverse proxies in front of the API append to X-Forwarded-For. 0 = ignore the header and use
     # REMOTE_ADDR. DRF's default (None) trusts the client-supplied header, which lets anyone dodge rate limits.
     "NUM_PROXIES": int(os.environ.get("TRUSTED_PROXY_COUNT", "0")),

@@ -1,10 +1,12 @@
 import uuid
 
 from django.db import IntegrityError, transaction
+from django.http import HttpResponse
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import mixins, serializers, viewsets
 from rest_framework.decorators import action
+from rest_framework.renderers import BaseRenderer, JSONRenderer
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 
@@ -14,13 +16,22 @@ from apps.projects import source
 from apps.projects.views import visible_projects
 from sfcore import scope
 
-from . import services, tasks
+from . import reports, services, tasks
 from .models import ScanJob, Severity
 from .serializers import (FindingSerializer, HeaderAuditSerializer, NetworkServiceSerializer, ScanSerializer,
                           TriggerSerializer)
 
 SEVERITY_ORDER = {s: i for i, s in enumerate(["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"])}
 SEVERITY_VALUES = list(Severity.values)  # module level: inside the viewset body `list` is the list() action
+
+
+class PDFRenderer(BaseRenderer):
+    """Lets clients send Accept: application/pdf. The view returns the PDF itself; this only renders errors."""
+    media_type, format, charset = "application/pdf", "pdf", None
+
+    def render(self, data, accepted_media_type=None, renderer_context=None):
+        import json
+        return json.dumps(data).encode() if not isinstance(data, bytes) else data
 
 
 def visible_scans(user):
@@ -79,7 +90,41 @@ class ScanViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.Gen
         if self.action == "trigger":
             self.throttle_scope = "scan_trigger"
             return [ScopedRateThrottle()]
+        if self.action in ("report_pdf", "report_json"):
+            self.throttle_scope = "report"
+            return [ScopedRateThrottle()]
         return super().get_throttles()
+
+    def _report(self, request, fmt):
+        scan = self.get_object()
+        if scan.status in services.ACTIVE:
+            return Response({"detail": "The scan is still running; export its report when it finishes."}, status=409)
+        data = reports.build(scan, request.user)
+        body, ctype = ((reports.render_pdf(data), "application/pdf") if fmt == "pdf"
+                       else (reports.render_json(data), "application/json"))
+        audit.record(request, "REPORT_EXPORTED", "scan", entity_id=scan.id, format=fmt.upper())
+        resp = HttpResponse(body, content_type=ctype)
+        resp["Content-Disposition"] = f'attachment; filename="{reports.filename(scan, fmt)}"'
+        resp["Cache-Control"] = "no-store"  # reports hold vulnerability details
+        return resp
+
+    @extend_schema(responses={(200, "application/pdf"): OpenApiTypes.BINARY,
+                              404: OpenApiResponse(description="Scan not found."),
+                              409: OpenApiResponse(description="Scan still running.")},
+                   description="Executive and technical PDF audit report. Finding statuses and the Security Score "
+                               "are as of generation time. Audit-logged.")
+    @action(detail=True, methods=["get"], url_path="report/pdf", renderer_classes=[JSONRenderer, PDFRenderer])
+    def report_pdf(self, request, pk=None):
+        return self._report(request, "pdf")
+
+    @extend_schema(responses={(200, "application/json"): OpenApiTypes.OBJECT,
+                              404: OpenApiResponse(description="Scan not found."),
+                              409: OpenApiResponse(description="Scan still running.")},
+                   description="JSON export of the same report (schema_version 1.0), with every finding, its "
+                               "evidence and patch. Downloaded as a file. Audit-logged.")
+    @action(detail=True, methods=["get"], url_path="report/json")
+    def report_json(self, request, pk=None):
+        return self._report(request, "json")
 
     @extend_schema(parameters=[OpenApiParameter("project", OpenApiTypes.UUID, description="Filter by project.")])
     def list(self, request, *args, **kwargs):

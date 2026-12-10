@@ -7,13 +7,13 @@ verified findings with secure-code patches). Design docs: `ShieldForge_Project_D
 
 | Area | State |
 |---|---|
-| Core logic (`backend/sfcore`): scope/anti-SSRF validator, ownership-verification checks, severity mapping, Security Score, fingerprints, DAST+SAST correlation with Flask/Django/PHP route resolution, re-scan/regression matching, header/cookie audit rules, ZAP/Semgrep/Nmap normalization, safe ZIP extraction, patch scope + template seeds | Done, **78 unit tests pass** |
+| Core logic (`backend/sfcore`): scope/anti-SSRF validator, ownership-verification checks, severity mapping, Security Score, fingerprints, DAST+SAST correlation with Flask/Django/PHP route resolution, re-scan/regression matching, header/cookie audit rules, ZAP/Semgrep/Nmap normalization, safe ZIP extraction, patch scope + template seeds | Done, **82 unit tests pass** |
 | Django API: users + JWT (login/refresh/logout), RBAC + object-level access, projects (scope-validated registration, ownership verification), admin users/allowlist/audit-log | Running; 41-check API smoke test passes (auth, RBAC, 404 isolation, anti-SSRF, audit log) |
 | Data model: all 10 tables from Doc 05 | Done, migrations committed |
 | Frontend (Next.js 16 + React 19): login + dashboard shell, API client (in-memory access token, silent refresh) | Builds; login/refresh verified through the `/api/v1` proxy |
 | Demo target (deliberately vulnerable Flask app), Docker Compose, CI | Running locally; CI runs core tests, Django checks, OpenAPI validation and the frontend build |
 | OpenAPI contract for Squad 4's mock API | `docs/openapi.yml` (CI fails if it drifts from the code) |
-| Scans API (trigger, history, detail, findings, header-audits, services) + Celery pipeline with per-tool status, scope re-check at scan start, IP-pinned fetch with redirect re-validation, one active scan per project | Done (Phase 2 batch 1), **63 Django tests** |
+| Scans API (trigger, history, detail, findings, header-audits, services) + Celery pipeline with per-tool status, scope re-check at scan start, IP-pinned fetch with redirect re-validation, one active scan per project | Done (Phase 2 batch 1), **68 Django tests** |
 | HTTP header/cookie auditor (HEADERS tool) | Done; finds the demo app's insecure session cookie and missing headers |
 | OWASP ZAP (DAST): spider + active scan confined to a per-scan context, rate-limited (requests/s, threads, time caps), one ZAP scan at a time, evidence with cookie values redacted | Done (batch 2); finds the demo app's SQL injection and XSS in about 2 minutes |
 | Network isolation: Postgres/Redis on an internal `core` network; ZAP and scan targets on `scan` only (verified: cannot reach db/redis); scanner containers drop all capabilities | Done (batch 2) |
@@ -23,7 +23,8 @@ verified findings with secure-code patches). Design docs: `ShieldForge_Project_D
 | Nmap service discovery: TCP connect scans (`-sT`, no raw sockets) of the scope-checked IP through a restricted runner that listens only on an internal control network (scanned apps cannot reach it); exposed admin/database ports = MEDIUM, others INFO | Done (batch 4); full scans of the demo app now end COMPLETED |
 | Secure-code patch generator: Git-style diffs of the developer's own code for SQL injection, XSS, command injection and insecure cookies (Python via AST, PHP single-line shapes); unsupported shapes get the template library's secure pattern | Done (Phase 3 batch 1); patched demo app verified: SQLi bypass blocked, XSS escaped, cookie flags set, Semgrep clean |
 | Finding triage and re-scan verification: `GET /findings/{id}/`, `PATCH /findings/{id}/status/` (FIX_CLAIMED, FALSE_POSITIVE, OPEN; audit-logged, score recomputed), `POST /findings/{id}/rescan/` runs only the tools that reported the finding; only the worker sets VERIFIED_FIXED, a still-present finding reopens, a failed tool leaves it FIX_CLAIMED | Done (Phase 3 batch 2); live demo: unpatched app reopened, patched app verified fixed |
-| PDF/JSON reports, remaining UI screens | Next (Phase 3) |
+| PDF and JSON reports: `GET /scans/{id}/report/pdf/` (executive summary, top risks, coverage, every finding with its red/green patch and HTTP evidence, headers and cookies, open ports) and `/report/json/` (same report, every field); all roles that can see the scan, audit-logged, statuses as of export | Done (Phase 3 batch 3) |
+| Remaining UI screens | Next (Phase 3) |
 
 ## First run (local, Docker)
 

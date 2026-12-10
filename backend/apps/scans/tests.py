@@ -888,3 +888,95 @@ class TriageAndRescanTests(SourceFixture):
 def services_tool_error():
     from .services import ToolError
     return ToolError("Semgrep is unreachable.")
+
+
+# ---------------------------------------------------------------------------------------------- Phase 3 batch 3
+class ReportTests(SourceFixture):
+    """FR-06: PDF and JSON exports of one report; read access for every role that can see the scan."""
+
+    def setUp(self):
+        super().setUp()
+        from django.core.management import call_command
+        call_command("seed_templates", verbosity=0)
+        self.scan = self.run_pipeline(self.ZAP_ALERTS)
+
+    def get(self, user, fmt, scan=None):
+        return self.client_for(user).get(f"/api/v1/scans/{(scan or self.scan).id}/report/{fmt}/")
+
+    def test_json_report_contents(self):
+        import json
+        csrf = self.scan.vulnerabilities.get(cwe_id="CWE-352")
+        self.client_for(self.dev).patch(f"/api/v1/findings/{csrf.id}/status/", {"status": "FALSE_POSITIVE"}, format="json")
+        r = self.get(self.aud, "json")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r["Content-Type"], "application/json")
+        self.assertEqual(r["Content-Disposition"], f'attachment; filename="shieldforge-report-demo-{str(self.scan.id)[:8]}.json"')
+        self.assertEqual(r["Cache-Control"], "no-store")
+        d = json.loads(r.content)
+        self.assertEqual(d["schema_version"], "1.0")
+        self.assertEqual(d["generated_by"], "au@x.io")
+        ex = d["executive_summary"]
+        self.assertEqual(ex["total_findings"], self.scan.vulnerabilities.count())
+        self.assertEqual(ex["by_status"]["FALSE_POSITIVE"], 1)  # status as of generation time
+        self.assertEqual(ex["by_severity"]["CRITICAL"], 4)  # SQLi x2, XSS, cookie
+        self.assertGreater(ex["correlated"], 0)
+        self.assertGreater(ex["with_patch"], 0)
+        self.assertEqual(d["findings"][0]["severity"], "CRITICAL")  # most urgent first
+        self.assertEqual(ex["top_risks"][0]["severity"], "CRITICAL")
+        sqli = next(f for f in d["findings"] if f["cwe_id"] == "CWE-89" and f["parameter"] == "username")
+        self.assertIn("+++ b/app.py", sqli["remediation_patch"])
+        self.assertEqual(sorted(t["tool"] for t in d["scan"]["tool_runs"]), ["HEADERS", "SEMGREP", "ZAP"])
+        self.assertTrue(d["header_audits"])
+        log = AuditLog.objects.get(action="REPORT_EXPORTED")
+        self.assertEqual((log.user, log.details["format"]), (self.aud, "JSON"))
+
+    def test_pdf_report_for_every_role_that_can_see_the_scan(self):
+        for u in (self.dev, self.admin, self.aud):
+            r = self.get(u, "pdf")
+            self.assertEqual(r.status_code, 200, u.email)
+            self.assertEqual(r["Content-Type"], "application/pdf")
+            self.assertTrue(r.content.startswith(b"%PDF-"))
+            self.assertTrue(r["Content-Disposition"].endswith('.pdf"'))
+        self.assertGreaterEqual(r.content.count(b"/Type /Page\n") + r.content.count(b"/Type /Page "), 2)
+        self.assertEqual(self.get(self.dev2, "pdf").status_code, 404)
+        self.assertEqual(self.get(self.dev2, "json").status_code, 404)
+        r = self.client_for(self.aud).get(f"/api/v1/scans/{self.scan.id}/report/pdf/", HTTP_ACCEPT="application/pdf")
+        self.assertEqual(r.status_code, 200)
+
+    def test_evidence_text_formats(self):
+        from .reports import evidence_text
+        self.assertEqual(evidence_text({"request": {"method": "GET", "url": "http://t/"},
+                                        "response": {"status": 200, "headers": [["Server", "x"]]}}),
+                         "GET http://t/\n\nHTTP 200\nServer: x")
+        self.assertEqual(evidence_text({"request": "GET / HTTP/1.1\r\n", "response": None}), "GET / HTTP/1.1")
+        self.assertEqual(evidence_text(None), "")
+        from .reports import _clip, _when
+        self.assertEqual(_clip("one two three four", 12), "one two ... (full text in the JSON export)")
+        self.assertEqual(_clip("short", 12), "short")
+        self.assertEqual(_when("2026-12-10T17:24:39.155316+00:00"), "2026-12-10 17:24 UTC")
+        self.assertEqual(_when(None), "-")
+
+    def test_hostile_scan_data_cannot_break_the_pdf(self):
+        v = self.scan.vulnerabilities.first()
+        v.title = '<para><font name="x">& </b>unbalanced <img src="/etc/passwd"/>'
+        v.remediation_guidance = "<br/><<script>alert(1)</script>" + "x" * 5000
+        v.vulnerable_snippet = "\t<?php echo $_GET['q']; ?> " + "y" * 400  # (Postgres rejects NUL bytes)
+        v.remediation_patch = None
+        v.http_evidence = {"request": "GET /?q=<script> HTTP/1.1\r\n" * 50, "response": "HTTP/1.1 200 OK"}
+        v.save()
+        self.project.name = "Ünïcode ☃ <Project>"
+        self.project.save()
+        r = self.get(self.dev, "pdf")
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.content.startswith(b"%PDF-"))
+        self.assertIn("shieldforge-report-n-code-project-", r["Content-Disposition"])
+
+    def test_running_scan_has_no_report_and_rescans_are_unscored(self):
+        import json
+        ScanJob.objects.filter(id=self.scan.id).update(status="RUNNING")
+        self.assertEqual(self.get(self.dev, "pdf").status_code, 409)
+        ScanJob.objects.filter(id=self.scan.id).update(status="COMPLETED", scan_kind="RESCAN", security_score=None)
+        d = json.loads(self.get(self.dev, "json").content)
+        self.assertIsNone(d["executive_summary"]["security_score"])
+        self.assertIn("carries no Security Score", d["executive_summary"]["text"][0])
+        self.assertEqual(self.get(self.dev, "pdf").status_code, 200)
