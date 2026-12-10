@@ -334,6 +334,42 @@ paths:
               schema:
                 $ref: '#/components/schemas/Project'
           description: ''
+  /api/v1/projects/{id}/source/:
+    post:
+      operationId: projects_source_create
+      description: Upload the application source as a ZIP (Doc 02, Section 8). Replaces
+        any earlier upload or Git URL.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        description: A UUID string identifying this project.
+        required: true
+      tags:
+      - projects
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/SourceUpload'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+          description: ''
+        '400':
+          description: Invalid or unsafe archive.
+        '409':
+          description: A scan is running.
+        '413':
+          description: Larger than 50 MB.
   /api/v1/projects/{id}/verify/:
     post:
       operationId: projects_verify_create
@@ -1226,6 +1262,15 @@ components:
         * `MEDIUM` - Medium
         * `LOW` - Low
         * `INFO` - Info
+    SourceUpload:
+      type: object
+      properties:
+        archive:
+          type: string
+          format: uri
+          description: ZIP of the application source, at most 50 MB. Never executed.
+      required:
+      - archive
     ToolEnum:
       enum:
       - ZAP
@@ -1279,7 +1324,8 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ScanTypesEnum'
-          description: 'Defaults to all four: DAST, SAST, HEADERS, NMAP.'
+          description: 'Defaults to every type the project supports: DAST, HEADERS,
+            NMAP, plus SAST when source code is linked.'
         attest:
           type: boolean
           writeOnly: true

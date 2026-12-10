@@ -41,6 +41,10 @@ class VerifyRequestSerializer(serializers.Serializer):
                                               Project.VerificationMethod.FILE_TOKEN.value])
 
 
+class SourceUploadSerializer(serializers.Serializer):
+    archive = serializers.FileField(help_text="ZIP of the application source, at most 50 MB. Never executed.")
+
+
 class ProjectSerializer(serializers.ModelSerializer):
     owner_email = serializers.EmailField(source="owner.email", read_only=True)
     verification = serializers.SerializerMethodField()

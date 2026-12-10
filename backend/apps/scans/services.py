@@ -10,8 +10,9 @@ from django.utils import timezone
 
 from apps.accounts.models import AuditLog
 from apps.projects.serializers import lab_entries
-from sfcore import regression, scope, scoring
+from sfcore import correlation, regression, scope, scoring
 from sfcore.fingerprint import fingerprint
+from sfcore.severity import max_severity, promote_if_correlated, rank
 
 from .models import ScanJob, ScanToolRun, Vulnerability
 
@@ -119,3 +120,78 @@ def finalize(scan):
 def audit(scan, action, **details):
     AuditLog.objects.create(user_id=scan.triggered_by_id, action=action, entity_type="scan", entity_id=scan.id,
                             details=details or None)
+
+
+# ------------------------------------------------------------------ DAST + SAST correlation (Doc 02, Section 5)
+SAST_FIELDS = ("title", "cwe_id", "owasp_category", "severity", "confidence", "source_tools", "file_path",
+               "line_number", "language", "remediation_guidance", "vulnerable_snippet")
+
+
+def _resolver(scan, workspace):
+    from apps.projects import source  # local import: keeps services importable without the source volume
+    language = (scan.project.language or "").upper()
+    if language == "PYTHON":
+        return correlation.make_resolver("PYTHON", python_sources=source.read_sources(workspace, ".py"))
+    if language == "PHP":
+        return correlation.make_resolver("PHP", repo_files=source.list_files(workspace))
+    return lambda url: None
+
+
+def correlate_and_record(scan, prev_index, use_correlation=True):
+    """Merge each DAST finding with the SAST finding in the handler its URL resolves to (same CWE family),
+    then record the remaining SAST findings. Correlated HIGH findings become CRITICAL. Idempotent."""
+    run = scan.tool_runs.filter(tool="SEMGREP", status=ScanToolRun.Status.COMPLETED).first()
+    if run is None or not isinstance(run.raw_output, dict) or "correlation" in run.raw_output:
+        return
+    sast = run.raw_output.get("findings") or []
+    dast_rows = [v for v in scan.vulnerabilities.all()
+                 if set(v.source_tools or []) & regression.DAST_TOOLS and v.endpoint_url]
+    pairs = []
+    if use_correlation and sast and dast_rows:
+        resolve = _resolver(scan, run.raw_output["workspace"])
+        as_finding = lambda v: correlation.Finding(title=v.title, severity=v.severity, source_tools=v.source_tools,
+                                                    cwe_id=v.cwe_id, endpoint_url=v.endpoint_url, parameter=v.parameter)
+        sast_f = [correlation.Finding(title=s["title"], severity=s["severity"], source_tools=s["source_tools"],
+                                      cwe_id=s["cwe_id"], file_path=s["file_path"], line_number=s["line_number"])
+                  for s in sast]
+        pairs = [(v, i) for v, i in zip(dast_rows, correlation.match([as_finding(v) for v in dast_rows], sast_f, resolve))
+                 if i is not None]
+    with transaction.atomic():
+        for v, i in pairs:
+            s = sast[i]
+            v.severity = promote_if_correlated(max_severity(v.severity, s["severity"]), "VERIFIED_CORRELATED")
+            v.confidence = Vulnerability.Confidence.VERIFIED_CORRELATED
+            v.source_tools = sorted(set(v.source_tools) | {"SEMGREP"})
+            v.file_path, v.line_number, v.vulnerable_snippet = s["file_path"], s["line_number"], s.get("vulnerable_snippet", "")
+            v.language = s["language"] or v.language
+            v.owasp_category = v.owasp_category or s["owasp_category"]
+            v.remediation_guidance = s["remediation_guidance"] + ("\n\n" + v.remediation_guidance if v.remediation_guidance else "")
+            v.fingerprint = fingerprint(v.cwe_id, v.endpoint_url, v.parameter, v.file_path)
+            earlier = prev_index.find(v)
+            if earlier is not None:
+                v.first_seen_scan_id = earlier.first_seen_scan_id or earlier.scan_job_id
+            v.save()
+        consumed = {i for _, i in pairs}
+        # The fingerprint excludes line numbers, so same-CWE findings in one file are one finding:
+        # keep the most severe, then the first by line.
+        best = {}
+        for i, s in enumerate(sast):
+            if i in consumed:
+                continue
+            key = fingerprint(s["cwe_id"], "", "", s["file_path"])
+            if key not in best or (-rank(s["severity"]), s["line_number"] or 0) < (-rank(best[key]["severity"]), best[key]["line_number"] or 0):
+                best[key] = s
+        for s in best.values():
+            record_finding(scan, prev_index, **{k: s.get(k) for k in SAST_FIELDS if s.get(k) is not None})
+        run.raw_output = {**run.raw_output, "correlation": {"correlated": len(pairs), "sast_recorded": len(best),
+                                                            "enabled": use_correlation}}
+        run.save(update_fields=["raw_output"])
+
+
+def finish_sast(scan, prev_index):
+    """Correlate and record SAST results; if correlation itself crashes, still record SAST findings."""
+    try:
+        correlate_and_record(scan, prev_index)
+    except Exception:  # noqa: BLE001
+        log.exception("Correlation failed for scan %s; recording SAST findings uncorrelated", scan.id)
+        correlate_and_record(scan, prev_index, use_correlation=False)

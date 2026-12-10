@@ -158,13 +158,14 @@ def make_resolver(language: str, repo_files: Iterable[str] = (), python_sources:
 
 
 # ---------------------------------------------------------------- correlation
-def correlate(
+def match(
     dast: List[Finding],
     sast: List[Finding],
     resolve: Callable[[str], Optional[Handler]],
-) -> List[Finding]:
-    consumed = set()
-    out: List[Finding] = []
+) -> List[Optional[int]]:
+    """For each DAST finding, the index of the SAST finding it correlates with (or None).
+    Several DAST findings may match the same SAST finding (e.g. two injectable parameters, one query)."""
+    out: List[Optional[int]] = []
     for d in dast:
         handler = resolve(d.endpoint_url) if d.endpoint_url else None
         match_idx = None
@@ -180,6 +181,18 @@ def correlate(
                 candidates.append((s.line_number or 0, i))
             if candidates:
                 match_idx = min(candidates)[1]
+        out.append(match_idx)
+    return out
+
+
+def correlate(
+    dast: List[Finding],
+    sast: List[Finding],
+    resolve: Callable[[str], Optional[Handler]],
+) -> List[Finding]:
+    consumed = set()
+    out: List[Finding] = []
+    for d, match_idx in zip(dast, match(dast, sast, resolve)):
         if match_idx is None:
             out.append(replace(d, confidence=d.confidence if d.confidence != "VERIFIED_CORRELATED" else "MEDIUM"))
             continue

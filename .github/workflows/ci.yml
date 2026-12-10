@@ -12,6 +12,12 @@ jobs:
       - name: Core logic tests (no dependencies)
         working-directory: backend
         run: python -m unittest discover -s tests -v
+  semgrep-rules:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Semgrep rule tests (every ruleid/ok annotation in the fixtures must hold)
+        run: docker run --rm -v "$PWD/semgrep-runner/rules:/rules:ro" --entrypoint semgrep semgrep/semgrep:1.188.0 --test --metrics=off --disable-version-check /rules
   django-check:
     runs-on: ubuntu-latest
     steps:

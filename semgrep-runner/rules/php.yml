@@ -1,0 +1,107 @@
+# ShieldForge Semgrep rules for PHP. Bundled locally (see python.yml).
+rules:
+  - id: sf-php-sqli
+    mode: taint
+    message: >-
+      User input reaches a SQL query string. Use prepared statements with bound parameters
+      ($pdo->prepare() / mysqli_prepare()) instead of string concatenation.
+    severity: ERROR
+    languages: [php]
+    metadata:
+      cwe: ["CWE-89: Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: HIGH
+      shortname: SQL Injection
+      references: ["https://cheatsheetseries.owasp.org/cheatsheets/Query_Parameterization_Cheat_Sheet.html"]
+    pattern-sources: &php-sources
+      - pattern: $_GET
+      - pattern: $_POST
+      - pattern: $_REQUEST
+      - pattern: $_COOKIE
+      - pattern: $_SERVER['QUERY_STRING']
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: mysqli_query($C, $Q, ...)
+              - pattern: mysql_query($Q, ...)
+              - pattern: pg_query($C, $Q)
+              - pattern: $DB->query($Q, ...)
+              - pattern: $DB->exec($Q)
+              - pattern: $DB->prepare($Q, ...)
+          - focus-metavariable: $Q
+    pattern-sanitizers: &php-num
+      - pattern: intval(...)
+      - pattern: (int) $X
+      - pattern: floatval(...)
+
+  - id: sf-php-xss
+    mode: taint
+    message: >-
+      User input is echoed into HTML without encoding. Wrap it with
+      htmlspecialchars($value, ENT_QUOTES, 'UTF-8').
+    severity: ERROR
+    languages: [php]
+    metadata:
+      cwe: ["CWE-79: Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: MEDIUM
+      shortname: Cross-Site Scripting
+      references: ["https://cheatsheetseries.owasp.org/cheatsheets/Cross_Site_Scripting_Prevention_Cheat_Sheet.html"]
+    pattern-sources: *php-sources
+    pattern-sinks:
+      - pattern: echo ...;
+      - pattern: print(...);
+      - pattern: printf(...);
+    pattern-sanitizers:
+      - pattern: htmlspecialchars(...)
+      - pattern: htmlentities(...)
+      - pattern: intval(...)
+      - pattern: (int) $X
+      - pattern: json_encode(...)
+
+  - id: sf-php-command-injection
+    mode: taint
+    message: >-
+      User input reaches a shell command. Avoid the shell; if unavoidable, wrap every argument
+      with escapeshellarg() and validate it against an allowlist.
+    severity: ERROR
+    languages: [php]
+    metadata:
+      cwe: ["CWE-78: Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: HIGH
+      shortname: OS Command Injection
+      references: ["https://cheatsheetseries.owasp.org/cheatsheets/OS_Command_Injection_Defense_Cheat_Sheet.html"]
+    pattern-sources: *php-sources
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: system($X, ...)
+              - pattern: exec($X, ...)
+              - pattern: shell_exec($X)
+              - pattern: passthru($X, ...)
+              - pattern: popen($X, ...)
+              - pattern: proc_open($X, ...)
+          - focus-metavariable: $X
+    pattern-sanitizers:
+      - pattern: escapeshellarg(...)
+      - pattern: escapeshellcmd(...)
+      - pattern: intval(...)
+
+  - id: sf-php-insecure-cookie
+    message: >-
+      Cookie set without the Secure and HttpOnly flags. Use setcookie($name, $value, ['secure' => true,
+      'httponly' => true, 'samesite' => 'Lax']).
+    severity: WARNING
+    languages: [php]
+    metadata:
+      cwe: ["CWE-614: Sensitive Cookie in HTTPS Session Without 'Secure' Attribute"]
+      owasp: ["A05:2021 - Security Misconfiguration"]
+      confidence: HIGH
+      shortname: Insecure Cookie
+      references: ["https://www.php.net/manual/en/function.setcookie.php"]
+    patterns:
+      - pattern: setcookie(...)
+      - pattern-not: setcookie($N, $V, $E, $P, $D, true, true)
+      - pattern-not: setcookie($N, $V, [..., 'secure' => true, ..., 'httponly' => true, ...])
+      - pattern-not: setcookie($N, $V, [..., 'httponly' => true, ..., 'secure' => true, ...])

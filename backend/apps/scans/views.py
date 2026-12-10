@@ -10,6 +10,7 @@ from rest_framework.throttling import ScopedRateThrottle
 
 from apps.accounts import audit
 from apps.accounts.permissions import IsAdminOrDeveloper
+from apps.projects import source
 from apps.projects.views import visible_projects
 from sfcore import scope
 
@@ -68,12 +69,18 @@ class ScanViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.Gen
     def trigger(self, request):
         data = TriggerSerializer(data=request.data)
         data.is_valid(raise_exception=True)
-        scan_types = data.validated_data.get("scan_types") or services.ALL_SCAN_TYPES
         project = visible_projects(request.user).filter(id=data.validated_data["project"]).first()
         if project is None:
             return Response({"detail": "Not found."}, status=404)
         if not project.is_scannable:
             raise serializers.ValidationError({"project": "Verify ownership of this project before scanning."})
+        has_source = source.has_source(project)
+        scan_types = data.validated_data.get("scan_types")
+        if not scan_types:  # default: every scan type this project supports
+            scan_types = [t for t in services.ALL_SCAN_TYPES if t != "SAST" or has_source]
+        elif "SAST" in scan_types and not has_source:
+            raise serializers.ValidationError(
+                {"scan_types": "SAST needs source code: link a Git repository or upload a ZIP first."})
         try:
             services.recheck_scope(project)
         except scope.ScopeError as exc:  # logged outside any transaction so the record survives the 400

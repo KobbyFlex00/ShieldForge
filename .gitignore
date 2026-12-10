@@ -6,3 +6,4 @@ staticfiles/
 node_modules/
 .next/
 *.sqlite3
+backend/var/

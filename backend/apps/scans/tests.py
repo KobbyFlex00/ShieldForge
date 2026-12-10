@@ -1,4 +1,9 @@
 """Scans API + pipeline tests. Network is mocked: scope checks and HTTP fetches are patched or use MockTransport."""
+import io
+import os
+import shutil
+import tempfile
+import zipfile
 from unittest import mock
 
 import httpx
@@ -23,7 +28,11 @@ def fake_fetch(target, lab, **_):
     return http.FetchResult(url=target.url + "/", status=200, headers=DEMO_HEADERS, hops=[target.url])
 
 
-@override_settings(ZAP_API_KEY="")  # tests must never drive the real ZAP container
+TEST_SOURCES = tempfile.mkdtemp(prefix="sf-test-sources-")
+
+
+# Tests must never drive the real ZAP or Semgrep containers, nor touch the real source volume.
+@override_settings(ZAP_API_KEY="", SEMGREP_URL="http://127.0.0.1:9", SOURCE_ROOT=TEST_SOURCES)
 class Base(TestCase):
     @classmethod
     def setUpTestData(cls):
@@ -58,7 +67,8 @@ class TriggerAccessTests(Base):
         r = self.trigger(self.dev)
         self.assertEqual(r.status_code, 202, r.data)
         self.assertEqual(r.data["status"], "QUEUED")
-        self.assertEqual(sorted(t["tool"] for t in r.data["tool_runs"]), ["HEADERS", "NMAP", "SEMGREP", "ZAP"])
+        # no source code linked, so SAST is left out of the default
+        self.assertEqual(sorted(t["tool"] for t in r.data["tool_runs"]), ["HEADERS", "NMAP", "ZAP"])
         self.delay.assert_called_once_with(r.data["id"])
         self.assertTrue(AuditLog.objects.filter(action="SCAN_TRIGGERED", entity_id=r.data["id"]).exists())
 
@@ -123,7 +133,7 @@ class PipelineTests(Base):
         self.assertEqual(scan.status, "PARTIAL")
         runs = dict(scan.tool_runs.values_list("tool", "status"))
         self.assertEqual(runs["HEADERS"], "COMPLETED")
-        self.assertEqual({runs[t] for t in ("ZAP", "SEMGREP", "NMAP")}, {"FAILED"})
+        self.assertEqual({runs[t] for t in ("ZAP", "NMAP")}, {"FAILED"})
         self.assertIn("ZAP is not configured", scan.tool_runs.get(tool="ZAP").error_message)
         cookie = scan.vulnerabilities.get(parameter="session")
         self.assertEqual((cookie.severity, cookie.cwe_id, cookie.source_tools), ("HIGH", "CWE-614", ["HEADERS"]))
@@ -366,3 +376,263 @@ class ZapRunnerTests(Base):
         self.assertTrue(rx.match("http://demo-target:5000"))
         for bad in ("http://demo-target:50001/", "http://demo-target:5000.evil.com/", "http://evil.com/?u=http://demo-target:5000"):
             self.assertIsNone(rx.match(bad), bad)
+
+
+# ---------------------------------------------------------------------------------------------- Batch 3
+DEMO_APP = '''from flask import Flask, make_response, request
+app = Flask(__name__)
+
+
+@app.route("/")
+def index():
+    resp = make_response("hi")
+    resp.set_cookie("session", "x")
+    return resp
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    username = request.form.get("username", "")
+    password = request.form.get("password", "")
+    query = "SELECT id FROM users WHERE username = '" + username + "' AND password = '" + password + "'"
+    row = db.execute(query).fetchone()
+    resp = make_response("Welcome, " + username)
+    resp.set_cookie("session", "uid")
+    return resp
+
+
+@app.route("/search")
+def search():
+    q = request.args.get("q", "")
+    return "<p>Results for " + q + "</p>"
+'''
+
+
+def zip_bytes(entries):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, data in entries:
+            zf.writestr(name, data)
+    return buf.getvalue()
+
+
+def upload_file(data, name="src.zip"):
+    from django.core.files.uploadedfile import SimpleUploadedFile
+    return SimpleUploadedFile(name, data, content_type="application/zip")
+
+
+def semgrep_result(rule, cwe, sev, line, shortname, path="app.py"):
+    return {"check_id": f"rules.{rule}", "path": path, "start": {"line": line}, "end": {"line": line},
+            "extra": {"severity": sev, "message": f"{shortname} message", "lines": "requires login",
+                      "metadata": {"cwe": [f"{cwe}: x"], "owasp": ["A03:2021 - Injection"], "confidence": "HIGH",
+                                   "shortname": shortname}}}
+
+
+# Line numbers match DEMO_APP: set_cookie 8 (index), sqli 17, xss 18 (login), cookie 19, xss 26 (search)
+DEMO_RESULTS = [
+    semgrep_result("sf-python-insecure-cookie", "CWE-614", "WARNING", 8, "Insecure Cookie"),
+    semgrep_result("sf-python-sqli", "CWE-89", "ERROR", 17, "SQL Injection"),
+    semgrep_result("sf-python-xss", "CWE-79", "ERROR", 18, "Cross-Site Scripting"),
+    semgrep_result("sf-python-insecure-cookie", "CWE-614", "WARNING", 19, "Insecure Cookie"),
+    semgrep_result("sf-python-xss", "CWE-79", "ERROR", 26, "Cross-Site Scripting"),
+]
+
+
+def fake_semgrep(results=DEMO_RESULTS, status=200, seen=None):
+    def handler(request):
+        import json
+        if seen is not None:
+            seen.append(json.loads(request.content))
+        body = {"version": "1.188.0", "results": results, "errors": [], "scanned": 1} if status == 200 else {"error": "boom"}
+        return httpx.Response(status, json=body)
+    return lambda: httpx.Client(base_url="http://semgrep:8090", transport=httpx.MockTransport(handler))
+
+
+class SourceUploadTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(shutil.rmtree, os.path.join(TEST_SOURCES, str(self.project.id)), True)
+
+    def upload(self, user, data, project=None):
+        return self.client_for(user).post(f"/api/v1/projects/{(project or self.project).id}/source/",
+                                          {"archive": upload_file(data)}, format="multipart")
+
+    def test_owner_uploads_zip_and_sast_becomes_default(self):
+        r = self.upload(self.dev, zip_bytes([("demo/app.py", DEMO_APP), ("demo/node_modules/x.js", "1")]))
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual((r.data["repo_type"], r.data["repo_location"]), ("ZIP", "upload:src.zip"))
+        self.assertTrue(os.path.isfile(os.path.join(TEST_SOURCES, str(self.project.id), "current", "demo", "app.py")))
+        self.assertTrue(AuditLog.objects.filter(action="SOURCE_UPLOADED", entity_id=self.project.id).exists())
+        tools = sorted(t["tool"] for t in self.trigger(self.dev).data["tool_runs"])
+        self.assertEqual(tools, ["HEADERS", "NMAP", "SEMGREP", "ZAP"])
+
+    def test_access_control(self):
+        data = zip_bytes([("app.py", "x")])
+        self.assertEqual(self.upload(self.aud, data).status_code, 403)
+        self.assertEqual(self.upload(self.dev2, data).status_code, 404)
+        self.assertEqual(self.upload(self.admin, data).status_code, 200)
+
+    def test_zip_slip_rejected_and_current_source_kept(self):
+        self.assertEqual(self.upload(self.dev, zip_bytes([("app.py", "good")])).status_code, 200)
+        r = self.upload(self.dev, zip_bytes([("ok.py", "1"), ("../../../etc/cron.d/x", "pwn")]))
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("traversal", str(r.data["archive"]))
+        with open(os.path.join(TEST_SOURCES, str(self.project.id), "current", "app.py")) as fh:
+            self.assertEqual(fh.read(), "good")  # a bad upload never damages the current source
+        self.assertTrue(AuditLog.objects.filter(action="SOURCE_REJECTED").exists())
+        self.assertEqual(self.upload(self.dev, b"not a zip").status_code, 400)
+
+    def test_size_limit(self):
+        with override_settings(ZIP_MAX_BYTES=100):
+            self.assertEqual(self.upload(self.dev, zip_bytes([("a.py", "x" * 500)])).status_code, 413)
+
+    def test_upload_refused_while_scanning(self):
+        self.trigger(self.dev)
+        self.assertEqual(self.upload(self.dev, zip_bytes([("app.py", "x")])).status_code, 409)
+
+    def test_explicit_sast_without_source_is_400(self):
+        r = self.trigger(self.dev, scan_types=["SAST"])
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("source code", str(r.data["scan_types"]))
+
+
+class SemgrepAndCorrelationTests(Base):
+    def setUp(self):
+        super().setUp()
+        from apps.projects import source
+        source.install_zip(self.project.id, io.BytesIO(zip_bytes([("app.py", DEMO_APP)])))
+        Project.objects.filter(id=self.project.id).update(repo_type="ZIP")
+        self.project.refresh_from_db()
+        self.addCleanup(shutil.rmtree, os.path.join(TEST_SOURCES, str(self.project.id)), True)
+
+    def run_pipeline(self, zap_alerts, results=DEMO_RESULTS, types=("DAST", "SAST", "HEADERS")):
+        from .tools import semgrep, zap
+        scan_id = self.trigger(self.dev, scan_types=list(types)).data["id"]
+        zap_factory = lambda: httpx.Client(base_url="http://zap:8080", transport=httpx.MockTransport(FakeZap(alerts=zap_alerts)))
+        orig_zap, orig_sg = zap.run, semgrep.run
+        with mock.patch.object(http, "fetch", side_effect=fake_fetch), \
+             mock.patch("apps.scans.tools.zap.sleep", lambda s: None), \
+             mock.patch.dict(tasks.RUNNERS, {"ZAP": lambda **kw: orig_zap(client_factory=zap_factory, **kw),
+                                             "SEMGREP": lambda **kw: orig_sg(client_factory=fake_semgrep(results), **kw)}):
+            tasks.run_scan(scan_id)
+        return ScanJob.objects.get(id=scan_id)
+
+    ZAP_ALERTS = [
+        {"pluginId": "40018", "alert": "SQL Injection", "risk": "High", "confidence": "Medium", "cweid": "89",
+         "url": "http://demo-target:5000/login", "param": "username", "messageId": "1"},
+        {"pluginId": "40018", "alert": "SQL Injection", "risk": "High", "confidence": "Medium", "cweid": "89",
+         "url": "http://demo-target:5000/login", "param": "password", "messageId": "1"},
+        {"pluginId": "40012", "alert": "Cross Site Scripting (Reflected)", "risk": "High", "confidence": "Medium",
+         "cweid": "79", "url": "http://demo-target:5000/search?q=%3Cscript%3E", "param": "q", "messageId": "2"},
+        {"pluginId": "10202", "alert": "Absence of Anti-CSRF Tokens", "risk": "Medium", "confidence": "Low",
+         "cweid": "352", "url": "http://demo-target:5000/login", "param": "", "messageId": "3"},
+    ]
+
+    def test_dast_and_sast_correlate_to_critical(self):
+        scan = self.run_pipeline(self.ZAP_ALERTS)
+        self.assertEqual(scan.status, "COMPLETED")
+        sqli = scan.vulnerabilities.filter(cwe_id="CWE-89", source_tools=["SEMGREP", "ZAP"])
+        self.assertEqual(sorted(sqli.values_list("parameter", flat=True)), ["password", "username"])
+        for v in sqli:
+            self.assertEqual((v.severity, v.confidence, v.file_path, v.line_number), ("CRITICAL", "VERIFIED_CORRELATED", "app.py", 17))
+            self.assertIn("db.execute(query)", v.vulnerable_snippet)
+            self.assertIn("SQL Injection message", v.remediation_guidance)
+        xss = scan.vulnerabilities.get(cwe_id="CWE-79", parameter="q")
+        self.assertEqual((xss.severity, xss.line_number), ("CRITICAL", 26))  # the search() sink, not login()'s
+        # The HEADERS cookie finding on "/" correlates with the set_cookie in index()
+        cookie = scan.vulnerabilities.get(cwe_id="CWE-614", parameter="session")
+        self.assertEqual((cookie.severity, cookie.line_number, cookie.source_tools), ("CRITICAL", 8, ["HEADERS", "SEMGREP"]))
+        # CSRF has no SAST counterpart: unchanged
+        self.assertEqual(scan.vulnerabilities.get(cwe_id="CWE-352").confidence, "MEDIUM")
+        # Unconsumed SAST findings recorded once per (CWE, file): the login() XSS and the login() cookie
+        sast_only = scan.vulnerabilities.filter(source_tools=["SEMGREP"])
+        self.assertEqual(sorted((v.cwe_id, v.line_number, v.severity) for v in sast_only),
+                         [("CWE-614", 19, "MEDIUM"), ("CWE-79", 18, "HIGH")])
+        run = scan.tool_runs.get(tool="SEMGREP")
+        self.assertEqual(run.raw_output["correlation"], {"correlated": 4, "sast_recorded": 2, "enabled": True})
+
+    def test_correlation_is_idempotent(self):
+        from . import services
+        scan = self.run_pipeline(self.ZAP_ALERTS)
+        before = scan.vulnerabilities.count()
+        services.correlate_and_record(scan, services.previous_index(scan))
+        self.assertEqual(scan.vulnerabilities.count(), before)
+
+    def test_rescan_keeps_first_seen_for_correlated_findings(self):
+        first = self.run_pipeline(self.ZAP_ALERTS)
+        second = self.run_pipeline(self.ZAP_ALERTS)
+        self.assertTrue(all(v.first_seen_scan_id == first.id for v in second.vulnerabilities.all()))
+        self.assertEqual(set(first.vulnerabilities.values_list("fingerprint", flat=True)),
+                         set(second.vulnerabilities.values_list("fingerprint", flat=True)))
+
+    def test_sast_only_scan_records_deduplicated_findings(self):
+        scan = self.run_pipeline([], types=("SAST",))
+        self.assertEqual(scan.status, "COMPLETED")
+        self.assertEqual(sorted((v.cwe_id, v.line_number) for v in scan.vulnerabilities.all()),
+                         [("CWE-614", 8), ("CWE-79", 18), ("CWE-89", 17)])
+
+    def test_correlation_crash_still_records_sast(self):
+        from . import services
+        with mock.patch.object(services, "_resolver", side_effect=RuntimeError("bad ast")):
+            scan = self.run_pipeline(self.ZAP_ALERTS)
+        self.assertEqual(scan.vulnerabilities.filter(source_tools=["SEMGREP"]).count(), 3)
+        self.assertFalse(scan.vulnerabilities.filter(confidence="VERIFIED_CORRELATED").exists())
+
+    def test_runner_errors_are_clean(self):
+        from .services import ToolError
+        from .tools import semgrep
+        scan = ScanJob.objects.create(project=self.project, scan_types=["SAST"])
+        with self.assertRaisesRegex(ToolError, "Semgrep failed: boom"):
+            semgrep.run(run=None, scan=scan, client_factory=fake_semgrep(status=502))
+        def refuse(request):
+            raise httpx.ConnectError("refused")
+        with self.assertRaisesRegex(ToolError, "not reachable"):
+            semgrep.run(run=None, scan=scan, client_factory=lambda: httpx.Client(transport=httpx.MockTransport(refuse)))
+
+    def test_runner_sends_only_the_workspace_path(self):
+        from .tools import semgrep
+        seen = []
+        scan = ScanJob.objects.create(project=self.project, scan_types=["SAST"])
+        raw = semgrep.run(run=None, scan=scan, client_factory=fake_semgrep(seen=seen))
+        self.assertEqual(seen, [{"workspace": f"{self.project.id}/current"}])
+        self.assertEqual(len(raw["findings"]), 5)
+        self.assertNotIn("requires login", raw["findings"][1]["vulnerable_snippet"])
+
+
+class GitCloneTests(Base):
+    def test_disallowed_urls_rejected_before_running_git(self):
+        from apps.projects import source
+        with mock.patch.object(source.subprocess, "run") as run:
+            for url in ("http://github.com/a/b", "https://evil.example/a/b", "https://user:pw@github.com/a/b",
+                        "https://github.com:8443/a/b", "file:///etc", "ssh://git@github.com/a/b"):
+                with self.assertRaises(source.SourceError, msg=url):
+                    source.clone_git(self.project.id, "s1", url)
+            run.assert_not_called()
+
+    def test_clone_command_is_locked_down(self):
+        from apps.projects import source
+        def fake_run(cmd, env, **kw):
+            dest = cmd[-1]
+            os.makedirs(os.path.join(dest, ".git"))
+            with open(os.path.join(dest, "app.py"), "w") as fh:
+                fh.write("x")
+            fake_run.cmd, fake_run.env, fake_run.kw = cmd, env, kw
+            return mock.Mock(returncode=0, stderr="")
+        with mock.patch.object(source.subprocess, "run", side_effect=fake_run):
+            rel = source.clone_git(self.project.id, "s1", "https://github.com/acme/app")
+        self.addCleanup(source.remove_scan_workspace, rel)
+        cmd = " ".join(fake_run.cmd)
+        for flag in ("protocol.allow=never", "protocol.https.allow=always", "http.followRedirects=false",
+                     "core.symlinks=false", "--depth 1", "--no-recurse-submodules", "-- https://github.com/acme/app"):
+            self.assertIn(flag, cmd)
+        self.assertEqual(fake_run.env["GIT_TERMINAL_PROMPT"], "0")
+        self.assertIn("timeout", fake_run.kw)
+        self.assertFalse(os.path.exists(os.path.join(source.abs_path(rel), ".git")))  # history removed
+
+    def test_failed_clone_is_a_clean_error_and_cleans_up(self):
+        from apps.projects import source
+        with mock.patch.object(source.subprocess, "run", return_value=mock.Mock(returncode=128,
+                               stderr="fatal: could not read Username for 'https://github.com'")):
+            with self.assertRaisesRegex(source.SourceError, "is the repository public"):
+                source.clone_git(self.project.id, "s2", "https://github.com/acme/private")
+        self.assertFalse(os.path.exists(source.abs_path(f"{self.project.id}/scan-s2")))

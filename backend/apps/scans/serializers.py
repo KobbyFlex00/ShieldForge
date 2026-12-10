@@ -8,7 +8,7 @@ class TriggerSerializer(serializers.Serializer):
     project = serializers.UUIDField()
     scan_types = serializers.ListField(
         child=serializers.ChoiceField(choices=ALL_SCAN_TYPES), required=False, allow_empty=False,
-        help_text="Defaults to all four: DAST, SAST, HEADERS, NMAP.",
+        help_text="Defaults to every type the project supports: DAST, HEADERS, NMAP, plus SAST when source code is linked.",
     )
     attest = serializers.BooleanField(write_only=True, help_text="Screen 2: the caller confirms they are authorized.")
 

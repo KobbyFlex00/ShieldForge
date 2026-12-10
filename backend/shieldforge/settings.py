@@ -104,7 +104,7 @@ REST_FRAMEWORK = {
     "PAGE_SIZE": 50,
     "DEFAULT_THROTTLE_CLASSES": ["rest_framework.throttling.UserRateThrottle"],
     "DEFAULT_THROTTLE_RATES": {"user": "600/min", "login": "10/min", "refresh": "60/min",
-                               "scan_trigger": "10/min"},
+                               "scan_trigger": "10/min", "source_upload": "10/min"},
     # How many reverse proxies in front of the API append to X-Forwarded-For. 0 = ignore the header and use
     # REMOTE_ADDR. DRF's default (None) trusts the client-supplied header, which lets anyone dodge rate limits.
     "NUM_PROXIES": int(os.environ.get("TRUSTED_PROXY_COUNT", "0")),
@@ -152,6 +152,12 @@ ZAP_SCAN_POLICY = os.environ.get("ZAP_SCAN_POLICY", "")  # empty = ZAP's Default
 
 # Source intake: only these Git hosts may be cloned (Doc 02, Section 8).
 GIT_HOST_ALLOWLIST = env_list("GIT_HOST_ALLOWLIST", "github.com,gitlab.com,bitbucket.org")
+SOURCE_ROOT = os.environ.get("SOURCE_ROOT", str(BASE_DIR / "var" / "sources"))  # Docker: the `sources` volume
+ZIP_MAX_BYTES = 50 * 1024 * 1024        # upload size (Doc 02, Section 8)
+SOURCE_MAX_FILES = int(os.environ.get("SOURCE_MAX_FILES", "20000"))
+SOURCE_MAX_BYTES = int(os.environ.get("SOURCE_MAX_MB", "300")) * 1024 * 1024  # expanded / cloned size
+GIT_CLONE_TIMEOUT = int(os.environ.get("GIT_CLONE_TIMEOUT", "120"))
+SEMGREP_URL = os.environ.get("SEMGREP_URL", "http://semgrep:8090")
 
 CORS_ALLOWED_ORIGINS = env_list("CORS_ALLOWED_ORIGINS", "")
 CORS_ALLOW_CREDENTIALS = False

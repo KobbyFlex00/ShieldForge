@@ -1,0 +1,137 @@
+# ShieldForge Semgrep rules for Python (Flask / Django). Bundled locally: the runner has no internet access,
+# results are reproducible, and each rule maps to a CWE the correlation and patch engines understand.
+rules:
+  - id: sf-python-sqli
+    mode: taint
+    message: >-
+      User input reaches a SQL query string. Build queries with parameters
+      (cursor.execute(sql, params)) instead of string concatenation or formatting.
+    severity: ERROR
+    languages: [python]
+    metadata:
+      cwe: ["CWE-89: Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: HIGH
+      shortname: SQL Injection
+      references: ["https://cheatsheetseries.owasp.org/cheatsheets/Query_Parameterization_Cheat_Sheet.html"]
+    pattern-sources: &py-sources
+      - pattern: flask.request.$ATTR
+      - pattern: flask.request.$ATTR.get(...)
+      - pattern: flask.request.$ATTR[...]
+      - pattern: flask.request.get_json(...)
+      - patterns:
+          - pattern-inside: |
+              def $VIEW($REQ, ...):
+                ...
+          - metavariable-regex: {metavariable: $REQ, regex: ^request$}
+          - pattern-either:
+              - pattern: $REQ.GET
+              - pattern: $REQ.POST
+              - pattern: $REQ.COOKIES
+              - pattern: $REQ.body
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $C.execute($Q, ...)
+              - pattern: $C.executemany($Q, ...)
+              - pattern: $C.executescript($Q)
+              - pattern: $M.objects.raw($Q, ...)
+              - pattern: $M.objects.extra(where=$Q, ...)
+              - pattern: sqlalchemy.text($Q)
+          - focus-metavariable: $Q
+    pattern-sanitizers: &py-num
+      - pattern: int(...)
+      - pattern: float(...)
+
+  - id: sf-python-xss
+    mode: taint
+    message: >-
+      User input is returned in an HTML response without output encoding. Render it through an
+      auto-escaping template, or wrap it with markupsafe.escape() / html.escape().
+    severity: ERROR
+    languages: [python]
+    metadata:
+      cwe: ["CWE-79: Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: MEDIUM
+      shortname: Cross-Site Scripting
+      references: ["https://cheatsheetseries.owasp.org/cheatsheets/Cross_Site_Scripting_Prevention_Cheat_Sheet.html"]
+    pattern-sources: *py-sources
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - patterns:
+                  - pattern-inside: |
+                      @$APP.$ROUTE(...)
+                      def $F(...):
+                        ...
+                  - pattern-either:
+                      - pattern: return $X
+                      - pattern: return $X, ...
+              - pattern: flask.make_response($X, ...)
+              - pattern: flask.render_template_string($X, ...)
+              - pattern: django.http.HttpResponse($X, ...)
+              - pattern: django.utils.safestring.mark_safe($X)
+          - focus-metavariable: $X
+    pattern-sanitizers:
+      - pattern: markupsafe.escape(...)
+      - pattern: flask.escape(...)
+      - pattern: html.escape(...)
+      - pattern: flask.jsonify(...)
+      - pattern: flask.render_template(...)
+      - pattern: flask.redirect(...)
+      - pattern: int(...)
+      - pattern: float(...)
+
+  - id: sf-python-command-injection
+    mode: taint
+    message: >-
+      User input reaches a shell command. Pass an argument list to subprocess.run() without shell=True,
+      and validate input against an allowlist.
+    severity: ERROR
+    languages: [python]
+    metadata:
+      cwe: ["CWE-78: Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: HIGH
+      shortname: OS Command Injection
+      references: ["https://cheatsheetseries.owasp.org/cheatsheets/OS_Command_Injection_Defense_Cheat_Sheet.html"]
+    pattern-sources: *py-sources
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: os.system($X)
+              - pattern: os.popen($X, ...)
+              - pattern: subprocess.$FN($X, ..., shell=True, ...)
+              - pattern: subprocess.getoutput($X)
+              - pattern: subprocess.getstatusoutput($X)
+          - focus-metavariable: $X
+    pattern-sanitizers:
+      - pattern: shlex.quote(...)
+      - pattern: int(...)
+
+  - id: sf-python-insecure-cookie
+    message: >-
+      Cookie set without the Secure and HttpOnly flags. Pass secure=True, httponly=True and
+      samesite="Lax" (or "Strict") to set_cookie().
+    severity: WARNING
+    languages: [python]
+    metadata:
+      cwe: ["CWE-614: Sensitive Cookie in HTTPS Session Without 'Secure' Attribute"]
+      owasp: ["A05:2021 - Security Misconfiguration"]
+      confidence: HIGH
+      shortname: Insecure Cookie
+      references: ["https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html#cookies"]
+    # Flags a missing or literally-False flag. A flag set from configuration (secure=settings.X) is not
+    # flagged: Secure is commonly off for local HTTP development and on in production.
+    patterns:
+      - pattern: $RESP.set_cookie(...)
+      - pattern-either:
+          - patterns:
+              - pattern: $RESP.set_cookie(...)
+              - pattern-not: $RESP.set_cookie(..., secure=$S, ...)
+          - patterns:
+              - pattern: $RESP.set_cookie(...)
+              - pattern-not: $RESP.set_cookie(..., httponly=$H, ...)
+          - pattern: $RESP.set_cookie(..., secure=False, ...)
+          - pattern: $RESP.set_cookie(..., httponly=False, ...)

@@ -1,0 +1,2 @@
+# Deliberately vulnerable Semgrep rule test fixtures (never executed). The demo target is scanned on purpose.
+semgrep-runner/rules/

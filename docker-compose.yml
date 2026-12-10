@@ -5,6 +5,8 @@
 #   core  - internal (no internet): Postgres, Redis, API, worker. Scanners are NOT on it, so ZAP and the
 #           demo target can never reach the database or Redis.
 #   scan  - scanners and scan targets: ZAP, the demo target, plus the API/worker that drive them.
+#   sast  - internal (no internet): the worker and the Semgrep runner only.
+# Source code lives in the `sources` volume: read-write for the API/worker, read-only for Semgrep.
 # The Docker socket is never mounted anywhere.
 services:
   db:
@@ -47,7 +49,12 @@ services:
       ZAP_MAX_RPS: ${ZAP_MAX_RPS:-25}
       ZAP_THREADS_PER_HOST: ${ZAP_THREADS_PER_HOST:-2}
       ZAP_SCAN_POLICY: ${ZAP_SCAN_POLICY:-}
-    volumes: ["./backend:/app"]   # dev: live code reload; `makemigrations` output lands on the host for committing
+      SOURCE_ROOT: /sources
+      SOURCE_MAX_FILES: ${SOURCE_MAX_FILES:-20000}
+      SOURCE_MAX_MB: ${SOURCE_MAX_MB:-300}
+      GIT_CLONE_TIMEOUT: ${GIT_CLONE_TIMEOUT:-120}
+      SEMGREP_URL: http://semgrep:8090
+    volumes: ["./backend:/app", "sources:/sources"]   # dev: live code reload; `makemigrations` output lands on the host
     ports: ["127.0.0.1:8000:8000"]
     networks: [core, scan]        # scan: resolves targets for the scope checks at registration and trigger
     depends_on:
@@ -59,8 +66,8 @@ services:
     build: ./backend
     command: celery -A shieldforge worker --loglevel=info
     environment: *backend_env
-    volumes: ["./backend:/app"]
-    networks: [core, scan]
+    volumes: ["./backend:/app", "sources:/sources"]
+    networks: [core, scan, sast]
     depends_on: [backend]
 
   zap:
@@ -71,6 +78,24 @@ services:
       -config api.key=${ZAP_API_KEY:?set ZAP_API_KEY in .env}
       -config api.addrs.addr.name=.* -config api.addrs.addr.regex=true
     networks: [scan]              # not published: only the worker reaches it; cannot reach db/redis
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 2g
+
+  semgrep:
+    restart: unless-stopped
+    image: semgrep/semgrep:1.188.0
+    entrypoint: ["python3", "/runner/server.py"]
+    user: "10001:10001"
+    environment:
+      HOME: /tmp
+      SEMGREP_SEND_METRICS: "off"
+    volumes:
+      - ./semgrep-runner:/runner:ro
+      - sources:/sources:ro          # source code is read-only to the scanner
+    networks: [sast]                 # internal network: worker only, no internet
+    read_only: true
+    tmpfs: ["/tmp:size=512m"]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     mem_limit: 2g
@@ -88,6 +113,9 @@ networks:
   core:
     internal: true
   scan: {}
+  sast:
+    internal: true
 
 volumes:
   pgdata:
+  sources:
