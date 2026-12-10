@@ -1,7 +1,5 @@
 /** @type {import('next').NextConfig} */
-// The browser only ever talks to this site. /api/* is proxied to the Django API, so the
-// SameSite=Strict refresh cookie is first-party even when the API is hosted elsewhere.
-const BACKEND_URL = process.env.BACKEND_URL || 'http://127.0.0.1:8000';
+// The browser only ever talks to this site: proxy.js forwards /api/v1/* to the Django API (BACKEND_URL).
 
 module.exports = {
   poweredByHeader: false,
@@ -12,9 +10,6 @@ module.exports = {
     // between 10 and 50 MB (the API's limit). 55 MB leaves room for multipart overhead; Django still
     // enforces 50 MB and returns a clean 413.
     proxyClientMaxBodySize: '55mb',
-  },
-  async rewrites() {
-    return [{ source: '/api/v1/:path*/', destination: `${BACKEND_URL}/api/v1/:path*/` }];
   },
   async headers() {
     return [

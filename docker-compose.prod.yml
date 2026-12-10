@@ -1,0 +1,67 @@
+# Production overrides for a single Linux VM (Oracle Cloud Always Free; guide: docs/DEPLOY.md).
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+#
+# Differences from the dev stack:
+#   - Django runs under gunicorn with DEBUG off (HTTPS-only cookies, HSTS, no /admin or API docs).
+#   - Code is baked into the image: the ./backend bind mount is removed.
+#   - Nothing publishes a port except Caddy (80/443). The API, database, Redis, scanners and the demo
+#     target are reachable only on Compose's private networks; the demo target is NEVER published.
+#   - Caddy terminates HTTPS (automatic Let's Encrypt certificate) and forwards /api/v1/* only when the
+#     request carries API_PROXY_SECRET, which only the Vercel frontend adds (frontend/proxy.js). Direct calls
+#     to the API from the internet get 403, so nobody can bypass the frontend or spoof X-Forwarded-For.
+services:
+  backend:
+    command: >
+      sh -c "python manage.py migrate --noinput &&
+             python manage.py seed_templates &&
+             gunicorn shieldforge.wsgi:application --bind 0.0.0.0:8000 --workers 3 --timeout 120"
+    environment: &prod_env
+      DJANGO_DEBUG: "false"
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?set DJANGO_SECRET_KEY in .env}
+      DJANGO_ALLOWED_HOSTS: ${API_DOMAIN:?set API_DOMAIN in .env}
+      # Vercel sets X-Forwarded-For to the visitor's IP and Caddy appends Vercel's: two trusted hops.
+      TRUSTED_PROXY_COUNT: "2"
+      SECURE_SSL_REDIRECT: ${SECURE_SSL_REDIRECT:-true}
+    volumes: !override ["sources:/sources"]
+    ports: !reset []
+    networks: [core, scan, edge]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/')"]
+      interval: 15s
+      timeout: 5s
+      start_period: 60s
+      retries: 5
+
+  worker:
+    environment: *prod_env
+    volumes: !override ["sources:/sources"]
+
+  demo-target:
+    ports: !reset []                 # scan network only: ShieldForge can scan it, the internet cannot reach it
+
+  caddy:
+    restart: unless-stopped
+    image: caddy:2
+    ports: ["80:80", "443:443"]
+    environment:
+      API_SITE: ${API_SITE:-${API_DOMAIN}}
+      API_PROXY_SECRET: ${API_PROXY_SECRET:?set API_PROXY_SECRET in .env}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data             # certificates: keep this volume or Let's Encrypt will rate-limit you
+      - caddy_config:/config
+    networks: [edge]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    depends_on:
+      backend: {condition: service_healthy}
+
+networks:
+  edge: {}
+
+volumes:
+  caddy_data:
+  caddy_config:

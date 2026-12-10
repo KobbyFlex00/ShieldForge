@@ -48,24 +48,25 @@ In the Compose network the demo app is reached as `http://demo-target:5000` (not
 After changing models run `docker compose exec backend python manage.py makemigrations` and commit the result.
 After changing API views, regenerate the contract: `docker compose exec backend python manage.py spectacular --file /tmp/s.yml` and copy it to `docs/openapi.yml`.
 
-## Deploying the free-tier pieces
+## Deploying (free)
 
-- **Frontend (Vercel):** import this repo, set *Root Directory* to `frontend`, add env `BACKEND_URL=https://<your-api-host>`.
-  The browser only talks to the Vercel domain (`/api/*` is rewritten to the API), so the SameSite=Strict refresh
-  cookie stays first-party.
-- **Database:** any managed Postgres (e.g. Neon or Supabase). Set `DATABASE_URL` and `DB_SSL_REQUIRE=true` on the API.
-- **API:** any container host that runs `backend/Dockerfile`. Set `DJANGO_DEBUG=false`, `DJANGO_SECRET_KEY`,
-  `DJANGO_ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS`, `DATABASE_URL`, `REDIS_URL`; run `migrate`, `seed_templates`, `bootstrap`.
-- **Scanners:** run locally via Docker Compose for the demo (decision recorded in the project notes). Do not run
-  Nmap/ZAP from a hosting provider without checking its acceptable-use policy.
+Step-by-step guide: [docs/DEPLOY.md](docs/DEPLOY.md). In short:
+
+- **Backend:** one Oracle Cloud Always Free Arm VM runs the whole Compose stack with the production override:
+  `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build`. Caddy serves the API over HTTPS
+  (free DuckDNS domain) and only accepts requests that carry `API_PROXY_SECRET`.
+- **Frontend (Vercel):** import this repo with *Root Directory* `frontend` and set `BACKEND_URL=https://<api-domain>`
+  and `API_PROXY_SECRET`. `frontend/proxy.js` forwards `/api/v1/*` to the API and adds the secret on the server,
+  so the browser only talks to the Vercel domain and the SameSite=Strict refresh cookie stays first-party.
 
 ## Security notes
 
 - No secrets in the repo: everything comes from the environment. `.env` is git-ignored.
-- The demo target is intentionally vulnerable and bound to `127.0.0.1`. Never deploy it.
+- The demo target is intentionally vulnerable. In dev it is bound to `127.0.0.1`; in production it has no published
+  port and is reachable only on the private scan network. Never publish it.
 - Lab mode (private/loopback targets) is an Admin-managed allowlist; cloud-metadata addresses are never allowed.
 - Re-scans that end PARTIAL are handled by `sfcore/regression.py`: findings also match on a DAST-only key
   (CWE family + endpoint + parameter) and a SAST-only key (CWE family + file). A finding becomes VERIFIED_FIXED only
   when every tool that originally reported it ran successfully and none of its keys match; otherwise it stays FIX_CLAIMED.
 - Rate limiting and audit IPs trust `X-Forwarded-For` only for `TRUSTED_PROXY_COUNT` hops (default 0). Set it to the
-  number of proxies in front of the hosted API (e.g. 2 for Vercel + the host's load balancer).
+  number of proxies in front of the hosted API (the production override sets 2: Vercel + Caddy).

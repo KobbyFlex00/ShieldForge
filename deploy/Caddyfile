@@ -1,0 +1,37 @@
+# Public entry point for the API (see docker-compose.prod.yml and docs/DEPLOY.md).
+# API_SITE is the API's domain (automatic HTTPS), or e.g. "http://:80" for a plain-HTTP local test.
+{
+	servers {
+		# Only requests carrying the proxy secret (i.e. coming through the Vercel frontend) reach Django,
+		# so it is safe to keep the X-Forwarded-For chain that Vercel started.
+		trusted_proxies static 0.0.0.0/0 ::/0
+	}
+}
+
+{$API_SITE} {
+	request_body {
+		max_size 55MB
+	}
+	header {
+		-Server
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+	}
+
+	# Public liveness check, so you can test the server without the frontend.
+	handle /api/v1/health/ {
+		reverse_proxy backend:8000
+	}
+
+	handle /api/v1/* {
+		@direct not header X-ShieldForge-Proxy {$API_PROXY_SECRET}
+		respond @direct "Forbidden: use the ShieldForge web app" 403
+		reverse_proxy backend:8000 {
+			header_up -X-ShieldForge-Proxy    # Django never sees the secret
+		}
+	}
+
+	handle {
+		respond 404
+	}
+}
