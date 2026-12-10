@@ -19,7 +19,7 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
       - run: pip install -r backend/requirements.txt
-      - name: Django checks, migrations and OpenAPI contract
+      - name: Django checks, migrations, tests and OpenAPI contract
         working-directory: backend
         env:
           DJANGO_DEBUG: "true"
@@ -28,6 +28,7 @@ jobs:
           python manage.py check
           python manage.py makemigrations --check --dry-run   # fails if a model change has no committed migration
           python manage.py migrate --noinput
+          python manage.py test apps --noinput             # API, access-control and scan pipeline tests
           python manage.py spectacular --validate --fail-on-warn --file openapi.ci.yml
           diff -u ../docs/openapi.yml openapi.ci.yml        # fails if docs/openapi.yml is out of date
   frontend-build:

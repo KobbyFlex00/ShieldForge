@@ -14,6 +14,7 @@ urlpatterns = [
     path("api/v1/auth/", include("apps.accounts.auth_urls")),
     path("api/v1/admin/", include("apps.accounts.admin_urls")),
     path("api/v1/projects/", include("apps.projects.urls")),
+    path("api/v1/scans/", include("apps.scans.urls")),
 ]
 
 if settings.DEBUG:

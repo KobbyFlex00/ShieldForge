@@ -1,0 +1,119 @@
+import uuid
+
+from django.db import IntegrityError, transaction
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
+from rest_framework import mixins, serializers, viewsets
+from rest_framework.decorators import action
+from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
+
+from apps.accounts import audit
+from apps.accounts.permissions import IsAdminOrDeveloper
+from apps.projects.views import visible_projects
+from sfcore import scope
+
+from . import services, tasks
+from .models import ScanJob, Severity
+from .serializers import (FindingSerializer, HeaderAuditSerializer, ScanSerializer, TriggerSerializer)
+
+SEVERITY_ORDER = {s: i for i, s in enumerate(["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"])}
+SEVERITY_VALUES = list(Severity.values)  # module level: inside the viewset body `list` is the list() action
+
+
+def visible_scans(user):
+    """A scan is visible exactly when its project is (Developers: own projects only). Others are 404."""
+    return ScanJob.objects.filter(project__in=visible_projects(user)).select_related("project", "triggered_by")
+
+
+class ScanViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
+    serializer_class = ScanSerializer
+
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return ScanJob.objects.none()
+        qs = visible_scans(self.request.user).prefetch_related("tool_runs")
+        project = self.request.query_params.get("project")
+        if project:
+            try:
+                qs = qs.filter(project_id=uuid.UUID(project))
+            except ValueError:
+                return qs.none()
+        return qs
+
+    def get_permissions(self):
+        if self.action == "trigger":
+            return [IsAdminOrDeveloper()]
+        return super().get_permissions()
+
+    def get_throttles(self):
+        if self.action == "trigger":
+            self.throttle_scope = "scan_trigger"
+            return [ScopedRateThrottle()]
+        return super().get_throttles()
+
+    @extend_schema(parameters=[OpenApiParameter("project", OpenApiTypes.UUID, description="Filter by project.")])
+    def list(self, request, *args, **kwargs):
+        return super().list(request, *args, **kwargs)
+
+    @extend_schema(
+        request=TriggerSerializer,
+        responses={202: ScanSerializer, 400: OpenApiResponse(description="Project unverified or out of scope."),
+                   404: OpenApiResponse(description="Project not found."),
+                   409: OpenApiResponse(description="A scan is already active for this project.")},
+        description="Queues a unified scan. Requires a VERIFIED or LAB_MODE project; scope is re-validated now "
+                    "and again when the worker starts. One active scan per project.",
+    )
+    @action(detail=False, methods=["post"])
+    def trigger(self, request):
+        data = TriggerSerializer(data=request.data)
+        data.is_valid(raise_exception=True)
+        scan_types = data.validated_data.get("scan_types") or services.ALL_SCAN_TYPES
+        project = visible_projects(request.user).filter(id=data.validated_data["project"]).first()
+        if project is None:
+            return Response({"detail": "Not found."}, status=404)
+        if not project.is_scannable:
+            raise serializers.ValidationError({"project": "Verify ownership of this project before scanning."})
+        try:
+            services.recheck_scope(project)
+        except scope.ScopeError as exc:  # logged outside any transaction so the record survives the 400
+            audit.record(request, "SCAN_BLOCKED", "project", entity_id=project.id, reason=str(exc))
+            raise serializers.ValidationError({"project": f"Target failed the scope re-check: {exc}"})
+        try:
+            with transaction.atomic():
+                project = type(project).objects.select_for_update().get(id=project.id)  # serialize triggers
+                services.expire_stale_scans(project)
+                if ScanJob.objects.filter(project=project, status__in=services.ACTIVE).exists():
+                    return Response({"detail": "A scan is already running for this project."}, status=409)
+                scan = services.create_scan(project, request.user, scan_types)
+                audit.record(request, "SCAN_TRIGGERED", "scan", entity_id=scan.id, project=str(project.id),
+                             target=project.target_url, scan_types=scan_types, attested=True)
+                transaction.on_commit(lambda: tasks.run_scan.delay(str(scan.id)))
+        except IntegrityError:  # lost a race with a concurrent trigger: the DB constraint caught it
+            return Response({"detail": "A scan is already running for this project."}, status=409)
+        scan = visible_scans(request.user).prefetch_related("tool_runs").get(id=scan.id)
+        return Response(ScanSerializer(scan).data, status=202)
+
+    @extend_schema(responses=FindingSerializer(many=True),
+                   parameters=[OpenApiParameter("severity", OpenApiTypes.STR, enum=SEVERITY_VALUES),
+                               OpenApiParameter("status", OpenApiTypes.STR)])
+    @action(detail=True, methods=["get"])
+    def findings(self, request, pk=None):
+        scan = self.get_object()
+        qs = scan.vulnerabilities.all()
+        for field in ("severity", "status"):
+            value = request.query_params.get(field)
+            if value:
+                qs = qs.filter(**{field: value.upper()})
+        rows = sorted(qs, key=lambda v: (SEVERITY_ORDER.get(v.severity, 9), v.title))
+        page = self.paginate_queryset(rows)
+        return self.get_paginated_response(FindingSerializer(page, many=True).data)
+
+    @extend_schema(responses=HeaderAuditSerializer(many=True))
+    @action(detail=True, methods=["get"], url_path="header-audits")
+    def header_audits(self, request, pk=None):
+        scan = self.get_object()
+        rows = sorted(scan.header_audits.all(), key=lambda h: (h.is_compliant, SEVERITY_ORDER.get(h.severity, 9),
+                                                                h.item_type, h.header_name))
+        page = self.paginate_queryset(rows)
+        return self.get_paginated_response(HeaderAuditSerializer(page, many=True).data)

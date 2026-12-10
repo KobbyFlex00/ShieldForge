@@ -3,6 +3,7 @@
 Run it only on localhost or an isolated Docker network. It exists so ShieldForge has something
 to scan (SQL injection, reflected XSS, insecure cookie, missing security headers).
 """
+import secrets
 import sqlite3
 
 from flask import Flask, make_response, request
@@ -24,7 +25,11 @@ PAGE = "<html><body><h1>Student Results Portal</h1>{body}</body></html>"
 
 @app.route("/")
 def index():
-    return PAGE.format(body='<a href="/login">Login</a> | <a href="/search?q=">Search courses</a>')
+    resp = make_response(PAGE.format(body='<a href="/login">Login</a> | <a href="/search?q=">Search courses</a>'))
+    if "session" not in request.cookies:
+        # VULNERABLE (CWE-614 / CWE-1004): anonymous session cookie without Secure, HttpOnly or SameSite
+        resp.set_cookie("session", "anon-" + secrets.token_hex(8))
+    return resp
 
 
 @app.route("/login", methods=["GET", "POST"])

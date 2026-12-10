@@ -7,13 +7,15 @@ verified findings with secure-code patches). Design docs: `ShieldForge_Project_D
 
 | Area | State |
 |---|---|
-| Core logic (`backend/sfcore`): scope/anti-SSRF validator, ownership-verification checks, severity mapping, Security Score, fingerprints, DAST+SAST correlation with Flask/Django/PHP route resolution, re-scan/regression matching, patch scope + template seeds | Done, **34 unit tests pass** |
+| Core logic (`backend/sfcore`): scope/anti-SSRF validator, ownership-verification checks, severity mapping, Security Score, fingerprints, DAST+SAST correlation with Flask/Django/PHP route resolution, re-scan/regression matching, header/cookie audit rules, patch scope + template seeds | Done, **41 unit tests pass** |
 | Django API: users + JWT (login/refresh/logout), RBAC + object-level access, projects (scope-validated registration, ownership verification), admin users/allowlist/audit-log | Running; 41-check API smoke test passes (auth, RBAC, 404 isolation, anti-SSRF, audit log) |
 | Data model: all 10 tables from Doc 05 | Done, migrations committed |
 | Frontend (Next.js 16 + React 19): login + dashboard shell, API client (in-memory access token, silent refresh) | Builds; login/refresh verified through the `/api/v1` proxy |
 | Demo target (deliberately vulnerable Flask app), Docker Compose, CI | Running locally; CI runs core tests, Django checks, OpenAPI validation and the frontend build |
 | OpenAPI contract for Squad 4's mock API | `docs/openapi.yml` (CI fails if it drifts from the code) |
-| Scanner workers (ZAP/Semgrep/Nmap/HTTPX), scans API, patch generator, reports, remaining UI screens | Phase 2-4 |
+| Scans API (trigger, history, detail, findings, header-audits) + Celery pipeline with per-tool status, scope re-check at scan start, IP-pinned fetch with redirect re-validation, one active scan per project | Done (Phase 2 batch 1), **24 Django tests** |
+| HTTP header/cookie auditor (HEADERS tool) | Done; finds the demo app's insecure session cookie and missing headers |
+| ZAP (batch 2), Semgrep + source intake (batch 3), Nmap (batch 4); patch generator, reports, remaining UI screens | Next. Until built, those tools fail cleanly and scans end PARTIAL |
 
 ## First run (local, Docker)
 
@@ -31,6 +33,7 @@ cd frontend && npm install && npm run dev      # http://localhost:3000, proxies 
 ```
 
 Core tests need no dependencies: `cd backend && python -m unittest discover -s tests -v`.
+Django tests: `docker compose exec backend python manage.py test apps`.
 
 In the Compose network the demo app is reached as `http://demo-target:5000` (not `localhost`); register it with that URL.
 After changing models run `docker compose exec backend python manage.py makemigrations` and commit the result.

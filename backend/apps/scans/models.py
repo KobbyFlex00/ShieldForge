@@ -49,7 +49,12 @@ class ScanJob(models.Model):
             models.CheckConstraint(
                 condition=Q(security_score__isnull=True) | (Q(security_score__gte=0) & Q(security_score__lte=100)),
                 name="scan_jobs_score_0_100",
-            )
+            ),
+            # Doc 02 s.7: one active scan per project, enforced by the database, not just the API.
+            models.UniqueConstraint(
+                fields=["project"], condition=Q(status__in=["QUEUED", "RUNNING"]),
+                name="uniq_active_scan_per_project",
+            ),
         ]
         indexes = [models.Index(fields=["project", "-created_at"], name="idx_scan_jobs_project")]
 

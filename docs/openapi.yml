@@ -370,6 +370,160 @@ paths:
           description: ''
         '400':
           description: Token not found.
+  /api/v1/scans/:
+    get:
+      operationId: scans_list
+      parameters:
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      - in: query
+        name: project
+        schema:
+          type: string
+          format: uuid
+        description: Filter by project.
+      tags:
+      - scans
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedScanList'
+          description: ''
+  /api/v1/scans/{id}/:
+    get:
+      operationId: scans_retrieve
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        description: A UUID string identifying this scan job.
+        required: true
+      tags:
+      - scans
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Scan'
+          description: ''
+  /api/v1/scans/{id}/findings/:
+    get:
+      operationId: scans_findings_list
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        description: A UUID string identifying this scan job.
+        required: true
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      - in: query
+        name: severity
+        schema:
+          type: string
+          enum:
+          - CRITICAL
+          - HIGH
+          - INFO
+          - LOW
+          - MEDIUM
+      - in: query
+        name: status
+        schema:
+          type: string
+      tags:
+      - scans
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedFindingList'
+          description: ''
+  /api/v1/scans/{id}/header-audits/:
+    get:
+      operationId: scans_header_audits_list
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        description: A UUID string identifying this scan job.
+        required: true
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      tags:
+      - scans
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedHeaderAuditList'
+          description: ''
+  /api/v1/scans/trigger/:
+    post:
+      operationId: scans_trigger_create
+      description: Queues a unified scan. Requires a VERIFIED or LAB_MODE project;
+        scope is re-validated now and again when the worker starts. One active scan
+        per project.
+      tags:
+      - scans
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Trigger'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/Trigger'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Trigger'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '202':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Scan'
+          description: ''
+        '400':
+          description: Project unverified or out of scope.
+        '404':
+          description: Project not found.
+        '409':
+          description: A scan is already active for this project.
 components:
   schemas:
     Allowlist:
@@ -439,6 +593,180 @@ components:
     BlankEnum:
       enum:
       - ''
+    ConfidenceEnum:
+      enum:
+      - VERIFIED_CORRELATED
+      - HIGH
+      - MEDIUM
+      type: string
+      description: |-
+        * `VERIFIED_CORRELATED` - Verified Correlated
+        * `HIGH` - High
+        * `MEDIUM` - Medium
+    Finding:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        scan_job:
+          type: string
+          format: uuid
+          readOnly: true
+        fingerprint:
+          type: string
+          readOnly: true
+        title:
+          type: string
+          readOnly: true
+        cwe_id:
+          type: string
+          readOnly: true
+        owasp_category:
+          type: string
+          readOnly: true
+        severity:
+          allOf:
+          - $ref: '#/components/schemas/SeverityEnum'
+          readOnly: true
+        confidence:
+          allOf:
+          - $ref: '#/components/schemas/ConfidenceEnum'
+          readOnly: true
+        source_tools:
+          readOnly: true
+        endpoint_url:
+          type: string
+          readOnly: true
+        parameter:
+          type: string
+          readOnly: true
+        file_path:
+          type: string
+          readOnly: true
+        line_number:
+          type: integer
+          readOnly: true
+          nullable: true
+        language:
+          type: string
+          readOnly: true
+        http_evidence:
+          readOnly: true
+          nullable: true
+        vulnerable_snippet:
+          type: string
+          readOnly: true
+        remediation_patch:
+          type: string
+          readOnly: true
+          nullable: true
+        remediation_guidance:
+          type: string
+          readOnly: true
+        status:
+          allOf:
+          - $ref: '#/components/schemas/FindingStatusEnum'
+          readOnly: true
+        first_seen_scan:
+          type: string
+          format: uuid
+          readOnly: true
+          nullable: true
+        verified_fixed_scan:
+          type: string
+          format: uuid
+          readOnly: true
+          nullable: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - confidence
+      - cwe_id
+      - endpoint_url
+      - file_path
+      - fingerprint
+      - first_seen_scan
+      - http_evidence
+      - id
+      - language
+      - line_number
+      - owasp_category
+      - parameter
+      - remediation_guidance
+      - remediation_patch
+      - scan_job
+      - severity
+      - source_tools
+      - status
+      - title
+      - updated_at
+      - verified_fixed_scan
+      - vulnerable_snippet
+    FindingStatusEnum:
+      enum:
+      - OPEN
+      - FIX_CLAIMED
+      - VERIFIED_FIXED
+      - FALSE_POSITIVE
+      type: string
+      description: |-
+        * `OPEN` - Open
+        * `FIX_CLAIMED` - Fix Claimed
+        * `VERIFIED_FIXED` - Verified Fixed
+        * `FALSE_POSITIVE` - False Positive
+    HeaderAudit:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        item_type:
+          allOf:
+          - $ref: '#/components/schemas/ItemTypeEnum'
+          readOnly: true
+        header_name:
+          type: string
+          readOnly: true
+        observed_value:
+          type: string
+          readOnly: true
+        is_compliant:
+          type: boolean
+          readOnly: true
+        severity:
+          allOf:
+          - $ref: '#/components/schemas/SeverityEnum'
+          readOnly: true
+        recommended_config:
+          type: string
+          readOnly: true
+        vulnerability:
+          type: string
+          format: uuid
+          readOnly: true
+          nullable: true
+      required:
+      - header_name
+      - id
+      - is_compliant
+      - item_type
+      - observed_value
+      - recommended_config
+      - severity
+      - vulnerability
+    ItemTypeEnum:
+      enum:
+      - HEADER
+      - COOKIE
+      type: string
+      description: |-
+        * `HEADER` - Header
+        * `COOKIE` - Cookie
     LanguageEnum:
       enum:
       - PHP
@@ -514,6 +842,52 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AuditLog'
+    PaginatedFindingList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Finding'
+    PaginatedHeaderAuditList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/HeaderAudit'
     PaginatedProjectList:
       type: object
       required:
@@ -537,6 +911,29 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Project'
+    PaginatedScanList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Scan'
     PaginatedUserList:
       type: object
       required:
@@ -695,6 +1092,114 @@ components:
         * `ADMIN` - Admin
         * `DEVELOPER` - Developer
         * `AUDITOR` - Auditor
+    Scan:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        project:
+          type: string
+          format: uuid
+          readOnly: true
+        project_name:
+          type: string
+          readOnly: true
+        target_url:
+          type: string
+          readOnly: true
+        scan_kind:
+          allOf:
+          - $ref: '#/components/schemas/ScanKindEnum'
+          readOnly: true
+        scan_types:
+          readOnly: true
+        status:
+          allOf:
+          - $ref: '#/components/schemas/ScanStatusEnum'
+          readOnly: true
+          default: QUEUED
+        security_score:
+          type: integer
+          readOnly: true
+          nullable: true
+        triggered_by_email:
+          type: string
+          format: email
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        started_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        completed_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        tool_runs:
+          type: array
+          items:
+            $ref: '#/components/schemas/ToolRun'
+          readOnly: true
+        finding_counts:
+          type: object
+          additionalProperties: {}
+          readOnly: true
+      required:
+      - completed_at
+      - created_at
+      - finding_counts
+      - id
+      - project
+      - project_name
+      - scan_kind
+      - scan_types
+      - security_score
+      - started_at
+      - status
+      - target_url
+      - tool_runs
+      - triggered_by_email
+    ScanKindEnum:
+      enum:
+      - FULL
+      - RESCAN
+      type: string
+      description: |-
+        * `FULL` - Full
+        * `RESCAN` - Rescan
+    ScanStatusEnum:
+      enum:
+      - QUEUED
+      - RUNNING
+      - COMPLETED
+      - PARTIAL
+      - FAILED
+      type: string
+      description: |-
+        * `QUEUED` - Queued
+        * `RUNNING` - Running
+        * `COMPLETED` - Completed
+        * `PARTIAL` - Partial
+        * `FAILED` - Failed
+    ScanTypesEnum:
+      enum:
+      - DAST
+      - SAST
+      - HEADERS
+      - NMAP
+      type: string
+      description: |-
+        * `DAST` - DAST
+        * `SAST` - SAST
+        * `HEADERS` - HEADERS
+        * `NMAP` - NMAP
     Session:
       type: object
       description: 'Response of login/refresh. The refresh token is never in the body:
@@ -707,6 +1212,81 @@ components:
       required:
       - access
       - user
+    SeverityEnum:
+      enum:
+      - CRITICAL
+      - HIGH
+      - MEDIUM
+      - LOW
+      - INFO
+      type: string
+      description: |-
+        * `CRITICAL` - Critical
+        * `HIGH` - High
+        * `MEDIUM` - Medium
+        * `LOW` - Low
+        * `INFO` - Info
+    ToolEnum:
+      enum:
+      - ZAP
+      - SEMGREP
+      - NMAP
+      - HEADERS
+      type: string
+      description: |-
+        * `ZAP` - Zap
+        * `SEMGREP` - Semgrep
+        * `NMAP` - Nmap
+        * `HEADERS` - Headers
+    ToolRun:
+      type: object
+      properties:
+        tool:
+          $ref: '#/components/schemas/ToolEnum'
+        status:
+          $ref: '#/components/schemas/ToolRunStatusEnum'
+        error_message:
+          type: string
+        started_at:
+          type: string
+          format: date-time
+          nullable: true
+        completed_at:
+          type: string
+          format: date-time
+          nullable: true
+      required:
+      - tool
+    ToolRunStatusEnum:
+      enum:
+      - QUEUED
+      - RUNNING
+      - COMPLETED
+      - FAILED
+      type: string
+      description: |-
+        * `QUEUED` - Queued
+        * `RUNNING` - Running
+        * `COMPLETED` - Completed
+        * `FAILED` - Failed
+    Trigger:
+      type: object
+      properties:
+        project:
+          type: string
+          format: uuid
+        scan_types:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScanTypesEnum'
+          description: 'Defaults to all four: DAST, SAST, HEADERS, NMAP.'
+        attest:
+          type: boolean
+          writeOnly: true
+          description: 'Screen 2: the caller confirms they are authorized.'
+      required:
+      - attest
+      - project
     User:
       type: object
       properties:

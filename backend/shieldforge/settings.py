@@ -103,7 +103,8 @@ REST_FRAMEWORK = {
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 50,
     "DEFAULT_THROTTLE_CLASSES": ["rest_framework.throttling.UserRateThrottle"],
-    "DEFAULT_THROTTLE_RATES": {"user": "600/min", "login": "10/min", "refresh": "60/min"},
+    "DEFAULT_THROTTLE_RATES": {"user": "600/min", "login": "10/min", "refresh": "60/min",
+                               "scan_trigger": "10/min"},
     # How many reverse proxies in front of the API append to X-Forwarded-For. 0 = ignore the header and use
     # REMOTE_ADDR. DRF's default (None) trusts the client-supplied header, which lets anyone dodge rate limits.
     "NUM_PROXIES": int(os.environ.get("TRUSTED_PROXY_COUNT", "0")),
@@ -151,6 +152,8 @@ CELERY_RESULT_BACKEND = CELERY_BROKER_URL
 CELERY_TASK_SERIALIZER = "json"
 CELERY_ACCEPT_CONTENT = ["json"]
 CELERY_TASK_TIME_LIMIT = 60 * 30
+CELERY_TASK_ACKS_LATE = True
+CELERY_WORKER_PREFETCH_MULTIPLIER = 1  # scans are long; don't let one worker hoard queued jobs
 
 if not DEBUG:
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
