@@ -1,6 +1,6 @@
 /** Palette from Doc 04 (UI/UX brief). */
 module.exports = {
-  content: ['./app/**/*.{js,jsx}'],
+  content: ['./app/**/*.{js,jsx}', './components/**/*.{js,jsx}'],
   theme: {
     extend: {
       colors: {
@@ -13,6 +13,10 @@ module.exports = {
         low: '#38BDF8',
         info: '#94A3B8',
         ok: '#10B981',
+      },
+      fontFamily: {
+        sans: ['var(--font-inter)', 'ui-sans-serif', 'system-ui', 'sans-serif'],
+        mono: ['var(--font-mono)', 'ui-monospace', 'monospace'],
       },
     },
   },

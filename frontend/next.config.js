@@ -7,6 +7,12 @@ module.exports = {
   poweredByHeader: false,
   // Django routes all end in "/". Next would otherwise 308 "/api/v1/x/" -> "/api/v1/x", which breaks POSTs.
   skipTrailingSlashRedirect: true,
+  experimental: {
+    // The proxy buffers request bodies and rejects anything over 10 MB by default, which broke ZIP uploads
+    // between 10 and 50 MB (the API's limit). 55 MB leaves room for multipart overhead; Django still
+    // enforces 50 MB and returns a clean 413.
+    proxyClientMaxBodySize: '55mb',
+  },
   async rewrites() {
     return [{ source: '/api/v1/:path*/', destination: `${BACKEND_URL}/api/v1/:path*/` }];
   },
