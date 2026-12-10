@@ -3,7 +3,9 @@
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
-import { Card, ErrorBox, Loading, Notice, ScanStatusBadge, ScoreBadge, SeverityBadge, duration, formatDate } from '../../../../components/ui';
+import ExportButtons from '../../../../components/ExportButtons';
+import FindingsTable from '../../../../components/FindingsTable';
+import { ButtonLink, Card, ErrorBox, Loading, Notice, ScanStatusBadge, ScoreBadge, duration, formatDate } from '../../../../components/ui';
 import { api } from '../../../../lib/api';
 
 const ACTIVE = ['QUEUED', 'RUNNING'];
@@ -90,13 +92,12 @@ export default function ScanPage() {
       {scan.scan_kind === 'RESCAN' && !running && <Notice>Targeted re-scans have no Security Score. The re-scanned finding’s status shows the verdict.</Notice>}
 
       {!running && scan.status !== 'FAILED' && (
-        <Card title="Findings by severity">
-          <div className="flex flex-wrap gap-6">
-            {Object.entries(scan.finding_counts).map(([sev, n]) => (
-              <div key={sev} className="flex items-center gap-2"><SeverityBadge severity={sev} /><span className="text-xl font-semibold tabular-nums">{n}</span></div>
-            ))}
-          </div>
-          <p className="mt-4 text-xs text-info">The findings list, patch viewer and report exports arrive in the next UI batch.</p>
+        <Card title="Findings" actions={<>
+          {scan.tool_runs.some((r) => r.tool === 'HEADERS' && r.status === 'COMPLETED') &&
+            <ButtonLink variant="secondary" href={`/scans/${scan.id}/hardening`}>Hardening Lab</ButtonLink>}
+          <ExportButtons scanId={scan.id} />
+        </>}>
+          <FindingsTable scanId={scan.id} />
         </Card>
       )}
     </>

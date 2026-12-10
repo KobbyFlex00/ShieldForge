@@ -980,3 +980,16 @@ class ReportTests(SourceFixture):
         self.assertIsNone(d["executive_summary"]["security_score"])
         self.assertIn("carries no Security Score", d["executive_summary"]["text"][0])
         self.assertEqual(self.get(self.dev, "pdf").status_code, 200)
+
+
+class PaginationTests(Base):
+    def test_page_size_is_honoured_and_capped(self):
+        from apps.projects.models import Project
+        Project.objects.bulk_create([Project(owner=self.dev, name=f"P{i}", target_url="http://demo-target:5000",
+                                             verification_status="LAB_MODE") for i in range(60)])
+        c = self.client_for(self.dev)
+        self.assertEqual(len(c.get("/api/v1/projects/").data["results"]), 50)
+        self.assertEqual(len(c.get("/api/v1/projects/?page_size=100").data["results"]), 62)
+        self.assertEqual(len(c.get("/api/v1/projects/?page_size=5").data["results"]), 5)
+        with mock.patch("shieldforge.pagination.StandardPagination.max_page_size", 10):
+            self.assertEqual(len(c.get("/api/v1/projects/?page_size=100").data["results"]), 10)

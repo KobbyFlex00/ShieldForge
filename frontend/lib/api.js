@@ -97,3 +97,20 @@ export function errorMessage(body, status) {
 }
 
 export const listOf = (data) => (Array.isArray(data) ? data : data?.results ?? []);
+
+// Authenticated file download (report exports): fetch with the bearer token, then save the blob.
+export async function download(path, fallbackName, retry = true) {
+  const r = await fetch(`/api/v1${path}`, { credentials: 'same-origin', headers: { Authorization: `Bearer ${accessToken}` } });
+  if (r.status === 401 && retry && (await refresh())) return download(path, fallbackName, false);
+  if (!r.ok) {
+    const body = await r.json().catch(() => ({}));
+    throw new Error(errorMessage(body, r.status));
+  }
+  const name = /filename="([^"]+)"/.exec(r.headers.get('Content-Disposition') || '')?.[1] || fallbackName;
+  const url = URL.createObjectURL(await r.blob());
+  const a = Object.assign(document.createElement('a'), { href: url, download: name });
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}

@@ -145,3 +145,17 @@ export function SeverityCounts({ counts }) {
     </span>
   );
 }
+
+const FINDING_STATUS = {
+  OPEN: ['bad', 'Open'], FIX_CLAIMED: ['warn', 'Fix claimed'],
+  VERIFIED_FIXED: ['ok', '✓ Verified fixed'], FALSE_POSITIVE: ['muted', 'False positive'],
+};
+export function FindingStatusBadge({ status }) {
+  const [tone, label] = FINDING_STATUS[status] || ['muted', status];
+  return <Badge tone={tone}>{label}</Badge>;
+}
+
+export function findingLocation(f) {
+  if (f.file_path) return (f.line_number ? `${f.file_path}:${f.line_number}` : f.file_path) + (f.parameter ? ` [${f.parameter}]` : '');
+  return [f.endpoint_url, f.parameter && `[${f.parameter}]`].filter(Boolean).join(' ');
+}
