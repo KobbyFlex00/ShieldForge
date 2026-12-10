@@ -1,7 +1,9 @@
 from django.conf import settings
 from django.contrib.auth import authenticate
-from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
-from rest_framework import mixins, viewsets
+from drf_spectacular.utils import (OpenApiParameter, OpenApiResponse, extend_schema, extend_schema_view,
+                                   inline_serializer)
+from rest_framework import mixins, serializers, viewsets
+from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
@@ -151,7 +153,33 @@ class AdminUserViewSet(mixins.ListModelMixin, mixins.CreateModelMixin, mixins.Re
                      after={"role": user.role, "is_active": user.is_active})
 
 
+@extend_schema_view(list=extend_schema(parameters=[
+    OpenApiParameter("action", str, description="Exact action, e.g. LOGIN_FAILED or FINDING_STATUS_CHANGED."),
+    OpenApiParameter("user", str, description="Part of the acting user's email address."),
+    OpenApiParameter("entity_type", str, description="e.g. user, project, scan, finding, allowlist."),
+]))
 class AuditLogViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
+    """Read-only audit trail for Admins and Auditors, newest first, with optional filters."""
+
     permission_classes = [IsAdminOrAuditor]
     serializer_class = AuditLogSerializer
-    queryset = AuditLog.objects.select_related("user")
+
+    def get_queryset(self):
+        qs = AuditLog.objects.select_related("user")
+        q = self.request.query_params
+        if q.get("action"):
+            qs = qs.filter(action=q["action"].strip().upper())
+        if q.get("user"):
+            qs = qs.filter(user__email__icontains=q["user"].strip())
+        if q.get("entity_type"):
+            qs = qs.filter(entity_type=q["entity_type"].strip().lower())
+        return qs
+
+
+@extend_schema(responses=inline_serializer("AuditActions",
+                                           {"actions": serializers.ListField(child=serializers.CharField())}),
+               operation_id="admin_audit_log_actions", description="Distinct action names, for the filter menu.")
+@api_view(["GET"])
+@permission_classes([IsAdminOrAuditor])
+def audit_actions(request):
+    return Response({"actions": list(AuditLog.objects.order_by("action").values_list("action", flat=True).distinct())})

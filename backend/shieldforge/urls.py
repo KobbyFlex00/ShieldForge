@@ -4,6 +4,8 @@ from django.http import JsonResponse
 from django.urls import include, path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
+from apps.scans.dashboard import summary as dashboard_summary
+
 
 def health(request):
     return JsonResponse({"status": "ok"})
@@ -16,6 +18,7 @@ urlpatterns = [
     path("api/v1/projects/", include("apps.projects.urls")),
     path("api/v1/scans/", include("apps.scans.urls")),
     path("api/v1/findings/", include("apps.scans.finding_urls")),
+    path("api/v1/dashboard/summary/", dashboard_summary),
 ]
 
 if settings.DEBUG:

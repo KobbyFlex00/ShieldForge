@@ -993,3 +993,83 @@ class PaginationTests(Base):
         self.assertEqual(len(c.get("/api/v1/projects/?page_size=5").data["results"]), 5)
         with mock.patch("shieldforge.pagination.StandardPagination.max_page_size", 10):
             self.assertEqual(len(c.get("/api/v1/projects/?page_size=100").data["results"]), 10)
+
+
+class DashboardSummaryTests(Base):
+    URL = "/api/v1/dashboard/summary/"
+
+    def scan(self, project, score, days_ago=0, kind="FULL", status="COMPLETED", findings=()):
+        from datetime import timedelta
+        from django.utils import timezone
+        when = timezone.now() - timedelta(days=days_ago)
+        s = ScanJob.objects.create(project=project, scan_types=["HEADERS"], scan_kind=kind, status=status,
+                                   security_score=score, created_at=when, completed_at=when)
+        for i, (sev, st) in enumerate(findings):
+            Vulnerability.objects.create(scan_job=s, fingerprint=f"fp{i}", title="t", severity=sev,
+                                         confidence="HIGH", source_tools=["ZAP"], status=st)
+        return s
+
+    def test_kpis_use_latest_full_scan_and_respect_visibility(self):
+        other = Project.objects.create(owner=self.dev2, name="Other", target_url="http://demo-target:5000",
+                                       verification_status="LAB_MODE")
+        # Older scan: its findings must not be counted again.
+        self.scan(self.project, 20, days_ago=5, findings=[("CRITICAL", "OPEN")] * 3)
+        latest = self.scan(self.project, 60, days_ago=1,
+                           findings=[("CRITICAL", "OPEN"), ("HIGH", "FIX_CLAIMED"), ("LOW", "FALSE_POSITIVE"),
+                                     ("MEDIUM", "VERIFIED_FIXED")])
+        self.scan(self.project, None, kind="RESCAN", findings=[("CRITICAL", "OPEN")] * 5)  # never counted
+        self.scan(self.project, None, status="RUNNING")  # unfinished: ignored
+        self.scan(other, 90, findings=[("HIGH", "OPEN")])
+        self.scan(self.project, 5, days_ago=200)  # outside the 90-day trend window
+
+        d = self.client_for(self.dev).get(self.URL).json()
+        self.assertEqual(d["security_score"], 60)
+        self.assertEqual(d["active_critical"], 1)
+        self.assertEqual(d["active_by_severity"], {"CRITICAL": 1, "HIGH": 1, "MEDIUM": 0, "LOW": 0, "INFO": 0})
+        self.assertEqual(d["verified_fixes"], 1)
+        self.assertEqual((d["scanned_assets"], d["total_projects"]), (1, 2))  # Demo scanned, Pub not
+        self.assertEqual([p["score"] for p in d["trend"]], [20, 60])
+        self.assertEqual(next(p for p in d["projects"] if p["name"] == "Demo")["scan_id"], str(latest.id))
+
+        for user in (self.admin, self.aud):  # all projects
+            d = self.client_for(user).get(self.URL).json()
+            self.assertEqual(d["security_score"], 75)  # mean of 60 and 90
+            self.assertEqual(d["active_by_severity"]["HIGH"], 2)
+            self.assertEqual(len(d["trend"]), 3)
+
+        d = self.client_for(self.dev2).get(self.URL).json()
+        self.assertEqual((d["security_score"], d["total_projects"], d["verified_fixes"]), (90, 1, 0))
+
+    def test_empty_and_anonymous(self):
+        d = self.client_for(self.dev2).get(self.URL).json()
+        self.assertEqual((d["security_score"], d["scanned_assets"], d["trend"]), (None, 0, []))
+        self.assertEqual(APIClient().get(self.URL).status_code, 401)
+
+
+class AdminConsoleTests(Base):
+    def test_lab_toggle_is_admin_only_audited_and_pattern_immutable(self):
+        from apps.projects.models import TargetAllowlist
+        e = TargetAllowlist.objects.create(pattern="demo-target", is_lab_target=True)
+        url = f"/api/v1/admin/allowlist/{e.id}/"
+        for user in (self.dev, self.aud):
+            self.assertEqual(self.client_for(user).patch(url, {"is_lab_target": False}, format="json").status_code, 403)
+        r = self.client_for(self.admin).patch(url, {"is_lab_target": False, "pattern": "evil.example"}, format="json")
+        self.assertEqual(r.status_code, 200)
+        e.refresh_from_db()
+        self.assertEqual((e.is_lab_target, e.pattern), (False, "demo-target"))
+        log = AuditLog.objects.get(action="ALLOWLIST_UPDATED")
+        self.assertEqual(log.details["after"], {"lab": False})
+        self.assertEqual(self.client_for(self.admin).put(url, {"is_lab_target": True}, format="json").status_code, 405)
+
+    def test_audit_log_filters_and_actions(self):
+        AuditLog.objects.create(user=self.dev, action="LOGIN", entity_type="user")
+        AuditLog.objects.create(user=self.aud, action="LOGIN_FAILED", entity_type="user")
+        AuditLog.objects.create(user=self.dev, action="SCAN_TRIGGERED", entity_type="scan")
+        c = self.client_for(self.aud)
+        ids = lambda q: [r["action"] for r in c.get(f"/api/v1/admin/audit-log/{q}").json()["results"]]
+        self.assertEqual(ids("?action=login_failed"), ["LOGIN_FAILED"])
+        self.assertEqual(sorted(ids("?user=d@x")), ["LOGIN", "SCAN_TRIGGERED"])
+        self.assertEqual(ids("?entity_type=scan"), ["SCAN_TRIGGERED"])
+        self.assertEqual(c.get("/api/v1/admin/audit-log/actions/").json()["actions"],
+                         ["LOGIN", "LOGIN_FAILED", "SCAN_TRIGGERED"])
+        self.assertEqual(self.client_for(self.dev).get("/api/v1/admin/audit-log/actions/").status_code, 403)

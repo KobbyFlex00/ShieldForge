@@ -7,6 +7,9 @@ paths:
   /api/v1/admin/allowlist/:
     get:
       operationId: admin_allowlist_list
+      description: |-
+        Target allowlist (Admin only). PATCH toggles lab mode; the pattern itself cannot be edited (remove and
+        re-add instead). Turning lab mode off takes effect at the next scan trigger, which re-checks scope.
       parameters:
       - name: page
         required: false
@@ -33,6 +36,9 @@ paths:
           description: ''
     post:
       operationId: admin_allowlist_create
+      description: |-
+        Target allowlist (Admin only). PATCH toggles lab mode; the pattern itself cannot be edited (remove and
+        re-add instead). Turning lab mode off takes effect at the next scan trigger, which re-checks scope.
       tags:
       - admin
       requestBody:
@@ -57,8 +63,46 @@ paths:
                 $ref: '#/components/schemas/Allowlist'
           description: ''
   /api/v1/admin/allowlist/{id}/:
+    patch:
+      operationId: admin_allowlist_partial_update
+      description: |-
+        Target allowlist (Admin only). PATCH toggles lab mode; the pattern itself cannot be edited (remove and
+        re-add instead). Turning lab mode off takes effect at the next scan trigger, which re-checks scope.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        description: A UUID string identifying this target allowlist.
+        required: true
+      tags:
+      - admin
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedAllowlistToggle'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedAllowlistToggle'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedAllowlistToggle'
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AllowlistToggle'
+          description: ''
     delete:
       operationId: admin_allowlist_destroy
+      description: |-
+        Target allowlist (Admin only). PATCH toggles lab mode; the pattern itself cannot be edited (remove and
+        re-add instead). Turning lab mode off takes effect at the next scan trigger, which re-checks scope.
       parameters:
       - in: path
         name: id
@@ -77,7 +121,19 @@ paths:
   /api/v1/admin/audit-log/:
     get:
       operationId: admin_audit_log_list
+      description: Read-only audit trail for Admins and Auditors, newest first, with
+        optional filters.
       parameters:
+      - in: query
+        name: action
+        schema:
+          type: string
+        description: Exact action, e.g. LOGIN_FAILED or FINDING_STATUS_CHANGED.
+      - in: query
+        name: entity_type
+        schema:
+          type: string
+        description: e.g. user, project, scan, finding, allowlist.
       - name: page
         required: false
         in: query
@@ -90,6 +146,11 @@ paths:
         description: Number of results to return per page.
         schema:
           type: integer
+      - in: query
+        name: user
+        schema:
+          type: string
+        description: Part of the acting user's email address.
       tags:
       - admin
       security:
@@ -100,6 +161,21 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PaginatedAuditLogList'
+          description: ''
+  /api/v1/admin/audit-log/actions/:
+    get:
+      operationId: admin_audit_log_actions
+      description: Distinct action names, for the filter menu.
+      tags:
+      - admin
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditActions'
           description: ''
   /api/v1/admin/users/:
     get:
@@ -284,6 +360,22 @@ paths:
           description: No session or session expired.
         '403':
           description: Missing X-Requested-With header.
+  /api/v1/dashboard/summary/:
+    get:
+      operationId: dashboard_summary
+      description: KPI cards and Security Score trend for the projects the caller
+        can see (all roles).
+      tags:
+      - dashboard
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardSummary'
+          description: ''
   /api/v1/findings/{id}/:
     get:
       operationId: findings_retrieve
@@ -825,6 +917,43 @@ components:
       - created_at
       - id
       - pattern
+    AllowlistToggle:
+      type: object
+      description: 'PATCH body for an allowlist entry: only the lab-mode flag can
+        change.'
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        pattern:
+          type: string
+          readOnly: true
+        is_lab_target:
+          type: boolean
+        added_by:
+          type: string
+          format: uuid
+          readOnly: true
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - added_by
+      - created_at
+      - id
+      - pattern
+    AuditActions:
+      type: object
+      properties:
+        actions:
+          type: array
+          items:
+            type: string
+      required:
+      - actions
     AuditLog:
       type: object
       properties:
@@ -876,6 +1005,42 @@ components:
         * `VERIFIED_CORRELATED` - Verified Correlated
         * `HIGH` - High
         * `MEDIUM` - Medium
+    DashboardSummary:
+      type: object
+      properties:
+        security_score:
+          type: integer
+          nullable: true
+          description: Mean of each project's latest score; null if none yet.
+        active_critical:
+          type: integer
+        active_by_severity:
+          type: object
+          additionalProperties:
+            type: integer
+        verified_fixes:
+          type: integer
+        scanned_assets:
+          type: integer
+        total_projects:
+          type: integer
+        trend:
+          type: array
+          items:
+            $ref: '#/components/schemas/TrendPoint'
+        projects:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectPosture'
+      required:
+      - active_by_severity
+      - active_critical
+      - projects
+      - scanned_assets
+      - security_score
+      - total_projects
+      - trend
+      - verified_fixes
     Finding:
       type: object
       properties:
@@ -1296,6 +1461,29 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/User'
+    PatchedAllowlistToggle:
+      type: object
+      description: 'PATCH body for an allowlist entry: only the lab-mode flag can
+        change.'
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        pattern:
+          type: string
+          readOnly: true
+        is_lab_target:
+          type: boolean
+        added_by:
+          type: string
+          format: uuid
+          readOnly: true
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
     PatchedFindingStatus:
       type: object
       properties:
@@ -1427,6 +1615,36 @@ components:
       description: |-
         * `GIT` - GIT
         * `NONE` - NONE
+    ProjectPosture:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        score:
+          type: integer
+          nullable: true
+        scan_id:
+          type: string
+          format: uuid
+          nullable: true
+        completed_at:
+          type: string
+          format: date-time
+          nullable: true
+        active:
+          type: object
+          additionalProperties:
+            type: integer
+      required:
+      - active
+      - completed_at
+      - id
+      - name
+      - scan_id
+      - score
     ProjectRepoTypeEnum:
       enum:
       - GIT
@@ -1639,6 +1857,28 @@ components:
         * `RUNNING` - Running
         * `COMPLETED` - Completed
         * `FAILED` - Failed
+    TrendPoint:
+      type: object
+      properties:
+        scan_id:
+          type: string
+          format: uuid
+        project_id:
+          type: string
+          format: uuid
+        project_name:
+          type: string
+        completed_at:
+          type: string
+          format: date-time
+        score:
+          type: integer
+      required:
+      - completed_at
+      - project_id
+      - project_name
+      - scan_id
+      - score
     Trigger:
       type: object
       properties:

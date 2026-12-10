@@ -12,7 +12,7 @@ const NAV = [
   { href: '/dashboard', label: 'Dashboard' },
   { href: '/projects', label: 'Projects' },
   { href: '/scans', label: 'Scans' },
-  // Admin (Screen 8) is added with UI batch 3: { href: '/admin', label: 'Admin', roles: ['ADMIN', 'AUDITOR'] },
+  { href: '/admin', label: 'Admin', roles: ['ADMIN', 'AUDITOR'] },  // Screen 8; Auditors see the audit log only
 ];
 
 export default function AppShell({ children }) {

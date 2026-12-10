@@ -10,7 +10,7 @@ verified findings with secure-code patches). Design docs: `ShieldForge_Project_D
 | Core logic (`backend/sfcore`): scope/anti-SSRF validator, ownership-verification checks, severity mapping, Security Score, fingerprints, DAST+SAST correlation with Flask/Django/PHP route resolution, re-scan/regression matching, header/cookie audit rules, ZAP/Semgrep/Nmap normalization, safe ZIP extraction, patch scope + template seeds | Done, **82 unit tests pass** |
 | Django API: users + JWT (login/refresh/logout), RBAC + object-level access, projects (scope-validated registration, ownership verification), admin users/allowlist/audit-log | Running; 41-check API smoke test passes (auth, RBAC, 404 isolation, anti-SSRF, audit log) |
 | Data model: all 10 tables from Doc 05 | Done, migrations committed |
-| Frontend (Next.js 16 + React 19): login + dashboard shell, API client (in-memory access token, silent refresh) | Builds; login/refresh verified through the `/api/v1` proxy |
+| Frontend (Next.js 16 + React 19): API client (in-memory access token, silent refresh), `/api/v1` proxy | Builds; login/refresh verified through the proxy |
 | Demo target (deliberately vulnerable Flask app), Docker Compose, CI | Running locally; CI runs core tests, Django checks, OpenAPI validation and the frontend build |
 | OpenAPI contract for Squad 4's mock API | `docs/openapi.yml` (CI fails if it drifts from the code) |
 | Scans API (trigger, history, detail, findings, header-audits, services) + Celery pipeline with per-tool status, scope re-check at scan start, IP-pinned fetch with redirect re-validation, one active scan per project | Done (Phase 2 batch 1), **68 Django tests** |
@@ -24,7 +24,8 @@ verified findings with secure-code patches). Design docs: `ShieldForge_Project_D
 | Secure-code patch generator: Git-style diffs of the developer's own code for SQL injection, XSS, command injection and insecure cookies (Python via AST, PHP single-line shapes); unsupported shapes get the template library's secure pattern | Done (Phase 3 batch 1); patched demo app verified: SQLi bypass blocked, XSS escaped, cookie flags set, Semgrep clean |
 | Finding triage and re-scan verification: `GET /findings/{id}/`, `PATCH /findings/{id}/status/` (FIX_CLAIMED, FALSE_POSITIVE, OPEN; audit-logged, score recomputed), `POST /findings/{id}/rescan/` runs only the tools that reported the finding; only the worker sets VERIFIED_FIXED, a still-present finding reopens, a failed tool leaves it FIX_CLAIMED | Done (Phase 3 batch 2); live demo: unpatched app reopened, patched app verified fixed |
 | PDF and JSON reports: `GET /scans/{id}/report/pdf/` (executive summary, top risks, coverage, every finding with its red/green patch and HTTP evidence, headers and cookies, open ports) and `/report/json/` (same report, every field); all roles that can see the scan, audit-logged, statuses as of export | Done (Phase 3 batch 3) |
-| Remaining UI screens | Next (Phase 3) |
+| Web UI (Doc 04 screens): login, Dashboard (KPI cards from `GET /dashboard/summary/`, per-project score trend, worst projects first), Projects + ZIP/Git source + verification, New Scan wizard, scan progress and history, findings list with PDF/JSON export, Patch Viewer with triage and Re-Scan to Verify, Hardening Lab with copyable Nginx/Apache/PHP/Python config, Admin console (users and roles, target allowlist with lab-mode toggle, filterable audit log; Auditors read-only) | Done; walked through in the browser as Admin, Developer and Auditor |
+| Free production deployment (Oracle Cloud Always Free VM + Caddy + Vercel) | Ready; see [docs/DEPLOY.md](docs/DEPLOY.md) |
 
 ## First run (local, Docker)
 

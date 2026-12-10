@@ -136,3 +136,12 @@ class AllowlistSerializer(serializers.ModelSerializer):
             if not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*", value):
                 raise serializers.ValidationError("Enter a hostname, IP address or CIDR block.")
         return value
+
+
+class AllowlistToggleSerializer(serializers.ModelSerializer):
+    """PATCH body for an allowlist entry: only the lab-mode flag can change."""
+
+    class Meta:
+        model = TargetAllowlist
+        fields = ["id", "pattern", "is_lab_target", "added_by", "created_at"]
+        read_only_fields = ["id", "pattern", "added_by", "created_at"]

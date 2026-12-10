@@ -19,7 +19,8 @@ from apps.scans.models import ScanJob
 
 from . import checks, source
 from .models import Project, TargetAllowlist
-from .serializers import (AllowlistSerializer, ProjectCreateSerializer, ProjectSerializer, SourceUploadSerializer,
+from .serializers import (AllowlistSerializer, AllowlistToggleSerializer, ProjectCreateSerializer, ProjectSerializer,
+                          SourceUploadSerializer,
                           VerifyRequestSerializer, lab_entries)
 
 
@@ -126,11 +127,23 @@ class ProjectViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Cr
         return Response(ProjectSerializer(project, context={"request": request}).data)
 
 
-class AllowlistViewSet(mixins.ListModelMixin, mixins.CreateModelMixin, mixins.DestroyModelMixin,
-                       viewsets.GenericViewSet):
+class AllowlistViewSet(mixins.ListModelMixin, mixins.CreateModelMixin, mixins.UpdateModelMixin,
+                       mixins.DestroyModelMixin, viewsets.GenericViewSet):
+    """Target allowlist (Admin only). PATCH toggles lab mode; the pattern itself cannot be edited (remove and
+    re-add instead). Turning lab mode off takes effect at the next scan trigger, which re-checks scope."""
+
     permission_classes = [IsAdmin]
-    serializer_class = AllowlistSerializer
     queryset = TargetAllowlist.objects.all()
+    http_method_names = ["get", "post", "patch", "delete", "head", "options"]
+
+    def get_serializer_class(self):
+        return AllowlistToggleSerializer if self.action == "partial_update" else AllowlistSerializer
+
+    def perform_update(self, serializer):
+        before = serializer.instance.is_lab_target
+        entry = serializer.save()
+        audit.record(self.request, "ALLOWLIST_UPDATED", "allowlist", entity_id=entry.id, pattern=entry.pattern,
+                     before={"lab": before}, after={"lab": entry.is_lab_target})
 
     def perform_create(self, serializer):
         entry = serializer.save(added_by=self.request.user)
