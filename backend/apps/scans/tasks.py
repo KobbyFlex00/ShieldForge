@@ -39,3 +39,7 @@ def run_scan(scan_id):
     finally:
         source.remove_scan_workspace(semgrep.scan_workspace(scan))  # Git clones live for one scan only
         services.finalize(scan)
+        try:
+            services.verify_rescan(scan)  # no-op for full scans; failed tools give UNKNOWN (stays FIX_CLAIMED)
+        except Exception:  # noqa: BLE001
+            services.log.exception("Re-scan verification failed for scan %s", scan.id)

@@ -13,7 +13,7 @@ verified findings with secure-code patches). Design docs: `ShieldForge_Project_D
 | Frontend (Next.js 16 + React 19): login + dashboard shell, API client (in-memory access token, silent refresh) | Builds; login/refresh verified through the `/api/v1` proxy |
 | Demo target (deliberately vulnerable Flask app), Docker Compose, CI | Running locally; CI runs core tests, Django checks, OpenAPI validation and the frontend build |
 | OpenAPI contract for Squad 4's mock API | `docs/openapi.yml` (CI fails if it drifts from the code) |
-| Scans API (trigger, history, detail, findings, header-audits, services) + Celery pipeline with per-tool status, scope re-check at scan start, IP-pinned fetch with redirect re-validation, one active scan per project | Done (Phase 2 batch 1), **62 Django tests** |
+| Scans API (trigger, history, detail, findings, header-audits, services) + Celery pipeline with per-tool status, scope re-check at scan start, IP-pinned fetch with redirect re-validation, one active scan per project | Done (Phase 2 batch 1), **63 Django tests** |
 | HTTP header/cookie auditor (HEADERS tool) | Done; finds the demo app's insecure session cookie and missing headers |
 | OWASP ZAP (DAST): spider + active scan confined to a per-scan context, rate-limited (requests/s, threads, time caps), one ZAP scan at a time, evidence with cookie values redacted | Done (batch 2); finds the demo app's SQL injection and XSS in about 2 minutes |
 | Network isolation: Postgres/Redis on an internal `core` network; ZAP and scan targets on `scan` only (verified: cannot reach db/redis); scanner containers drop all capabilities | Done (batch 2) |
@@ -22,7 +22,8 @@ verified findings with secure-code patches). Design docs: `ShieldForge_Project_D
 | DAST + SAST correlation: findings matched by resolved route handler + CWE family become VERIFIED_CORRELATED, HIGH promoted to CRITICAL | Done (batch 3); the demo app yields 4 CRITICAL findings (SQLi x2, XSS, cookie) |
 | Nmap service discovery: TCP connect scans (`-sT`, no raw sockets) of the scope-checked IP through a restricted runner that listens only on an internal control network (scanned apps cannot reach it); exposed admin/database ports = MEDIUM, others INFO | Done (batch 4); full scans of the demo app now end COMPLETED |
 | Secure-code patch generator: Git-style diffs of the developer's own code for SQL injection, XSS, command injection and insecure cookies (Python via AST, PHP single-line shapes); unsupported shapes get the template library's secure pattern | Done (Phase 3 batch 1); patched demo app verified: SQLi bypass blocked, XSS escaped, cookie flags set, Semgrep clean |
-| Re-scan workflow (FIX_CLAIMED to VERIFIED_FIXED), PDF/JSON reports, remaining UI screens | Next (Phase 3) |
+| Finding triage and re-scan verification: `GET /findings/{id}/`, `PATCH /findings/{id}/status/` (FIX_CLAIMED, FALSE_POSITIVE, OPEN; audit-logged, score recomputed), `POST /findings/{id}/rescan/` runs only the tools that reported the finding; only the worker sets VERIFIED_FIXED, a still-present finding reopens, a failed tool leaves it FIX_CLAIMED | Done (Phase 3 batch 2); live demo: unpatched app reopened, patched app verified fixed |
+| PDF/JSON reports, remaining UI screens | Next (Phase 3) |
 
 ## First run (local, Docker)
 

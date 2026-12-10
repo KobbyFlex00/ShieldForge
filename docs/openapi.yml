@@ -266,6 +266,101 @@ paths:
           description: No session or session expired.
         '403':
           description: Missing X-Requested-With header.
+  /api/v1/findings/{id}/:
+    get:
+      operationId: findings_retrieve
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        description: A UUID string identifying this vulnerability.
+        required: true
+      tags:
+      - findings
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Finding'
+          description: ''
+  /api/v1/findings/{id}/rescan/:
+    post:
+      operationId: findings_rescan_create
+      description: Queues a targeted re-scan that runs only the tools that reported
+        this finding. When it ends, the worker sets VERIFIED_FIXED if the finding
+        is gone, reopens it (OPEN) if it is still there, or leaves it FIX_CLAIMED
+        if a tool failed and the result is unknown.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        description: A UUID string identifying this vulnerability.
+        required: true
+      tags:
+      - findings
+      security:
+      - jwtAuth: []
+      responses:
+        '202':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Scan'
+          description: ''
+        '400':
+          description: Project unverified or out of scope, or source code missing.
+        '404':
+          description: Finding not found.
+        '409':
+          description: Finding is not FIX_CLAIMED, or a scan is already running.
+  /api/v1/findings/{id}/status/:
+    patch:
+      operationId: findings_status_partial_update
+      description: Developers set FIX_CLAIMED or FALSE_POSITIVE (or OPEN to undo).
+        VERIFIED_FIXED can only be set by the re-scan worker. Every change is audit-logged.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        description: A UUID string identifying this vulnerability.
+        required: true
+      tags:
+      - findings
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedFindingStatus'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedFindingStatus'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedFindingStatus'
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Finding'
+          description: ''
+        '400':
+          description: Invalid status (VERIFIED_FIXED cannot be set by clients).
+        '404':
+          description: Finding not found.
+        '409':
+          description: Already verified fixed, or a re-scan of it is running.
   /api/v1/projects/:
     get:
       operationId: projects_list
@@ -783,6 +878,16 @@ components:
         * `FIX_CLAIMED` - Fix Claimed
         * `VERIFIED_FIXED` - Verified Fixed
         * `FALSE_POSITIVE` - False Positive
+    FindingStatusStatusEnum:
+      enum:
+      - OPEN
+      - FIX_CLAIMED
+      - FALSE_POSITIVE
+      type: string
+      description: |-
+        * `OPEN` - OPEN
+        * `FIX_CLAIMED` - FIX_CLAIMED
+        * `FALSE_POSITIVE` - FALSE_POSITIVE
     HeaderAudit:
       type: object
       properties:
@@ -1078,6 +1183,22 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/User'
+    PatchedFindingStatus:
+      type: object
+      properties:
+        status:
+          allOf:
+          - $ref: '#/components/schemas/FindingStatusStatusEnum'
+          description: |-
+            VERIFIED_FIXED is set only by the re-scan worker. OPEN reverts a claim or a false-positive mark.
+
+            * `OPEN` - OPEN
+            * `FIX_CLAIMED` - FIX_CLAIMED
+            * `FALSE_POSITIVE` - FALSE_POSITIVE
+        note:
+          type: string
+          description: Optional reason, kept in the audit log.
+          maxLength: 500
     PatchedUserUpdate:
       type: object
       properties:
@@ -1234,6 +1355,11 @@ components:
           allOf:
           - $ref: '#/components/schemas/ScanKindEnum'
           readOnly: true
+        rescan_finding:
+          type: string
+          format: uuid
+          readOnly: true
+          nullable: true
         scan_types:
           readOnly: true
         status:
@@ -1279,6 +1405,7 @@ components:
       - id
       - project
       - project_name
+      - rescan_finding
       - scan_kind
       - scan_types
       - security_score

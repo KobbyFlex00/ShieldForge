@@ -15,6 +15,7 @@ urlpatterns = [
     path("api/v1/admin/", include("apps.accounts.admin_urls")),
     path("api/v1/projects/", include("apps.projects.urls")),
     path("api/v1/scans/", include("apps.scans.urls")),
+    path("api/v1/findings/", include("apps.scans.finding_urls")),
 ]
 
 if settings.DEBUG:

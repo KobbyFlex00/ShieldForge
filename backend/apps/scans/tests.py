@@ -50,6 +50,8 @@ class Base(TestCase):
         return c
 
     def setUp(self):
+        from django.core.cache import cache
+        cache.clear()  # throttle counters (e.g. scan_trigger 10/min) must not leak between tests
         p = mock.patch("apps.scans.services.recheck_scope", return_value=(PUBLIC, ["demo-target"]))
         self.recheck = p.start()
         self.addCleanup(p.stop)
@@ -497,7 +499,9 @@ class SourceUploadTests(Base):
         self.assertIn("source code", str(r.data["scan_types"]))
 
 
-class SemgrepAndCorrelationTests(Base):
+class SourceFixture(Base):
+    """Demo app source installed as a ZIP, plus helpers that run the pipeline with fake ZAP/Semgrep."""
+
     def setUp(self):
         super().setUp()
         from apps.projects import source
@@ -507,8 +511,11 @@ class SemgrepAndCorrelationTests(Base):
         self.addCleanup(shutil.rmtree, os.path.join(TEST_SOURCES, str(self.project.id)), True)
 
     def run_pipeline(self, zap_alerts, results=DEMO_RESULTS, types=("DAST", "SAST", "HEADERS")):
-        from .tools import semgrep, zap
         scan_id = self.trigger(self.dev, scan_types=list(types)).data["id"]
+        return self.run_mocked(scan_id, zap_alerts, results)
+
+    def run_mocked(self, scan_id, zap_alerts, results=DEMO_RESULTS):
+        from .tools import semgrep, zap
         zap_factory = lambda: httpx.Client(base_url="http://zap:8080", transport=httpx.MockTransport(FakeZap(alerts=zap_alerts)))
         orig_zap, orig_sg = zap.run, semgrep.run
         with mock.patch.object(http, "fetch", side_effect=fake_fetch), \
@@ -529,6 +536,8 @@ class SemgrepAndCorrelationTests(Base):
          "cweid": "352", "url": "http://demo-target:5000/login", "param": "", "messageId": "3"},
     ]
 
+
+class SemgrepAndCorrelationTests(SourceFixture):
     def test_dast_and_sast_correlate_to_critical(self):
         scan = self.run_pipeline(self.ZAP_ALERTS)
         self.assertEqual(scan.status, "COMPLETED")
@@ -711,7 +720,7 @@ class NmapRunnerTests(Base):
 
 
 # ---------------------------------------------------------------------------------------------- Phase 3 batch 1
-class PatchGenerationTests(SemgrepAndCorrelationTests):
+class PatchGenerationTests(SourceFixture):
     """Runs the real pipeline (fake ZAP + Semgrep transports) and checks the attached patches."""
 
     def setUp(self):
@@ -753,3 +762,129 @@ class PatchGenerationTests(SemgrepAndCorrelationTests):
             scan = self.run_pipeline(self.ZAP_ALERTS)
         self.assertEqual(scan.status, "COMPLETED")
         self.assertFalse(scan.vulnerabilities.exclude(remediation_patch=None).exists())
+
+
+# ---------------------------------------------------------------------------------------------- Phase 3 batch 2
+class TriageAndRescanTests(SourceFixture):
+    """Doc 03 phase 5: claim a fix, re-scan, and let only the worker set VERIFIED_FIXED."""
+
+    def setUp(self):
+        super().setUp()
+        self.scan = self.run_pipeline(self.ZAP_ALERTS)
+        self.sqli = self.scan.vulnerabilities.get(cwe_id="CWE-89", parameter="username")  # ZAP + SEMGREP
+
+    def set_status(self, user, finding, status, **extra):
+        return self.client_for(user).patch(f"/api/v1/findings/{finding.id}/status/", {"status": status, **extra},
+                                           format="json")
+
+    def rescan(self, user, finding):
+        with self.captureOnCommitCallbacks(execute=True):
+            return self.client_for(user).post(f"/api/v1/findings/{finding.id}/rescan/")
+
+    def test_finding_detail_visibility(self):
+        url = f"/api/v1/findings/{self.sqli.id}/"
+        for u in (self.dev, self.admin, self.aud):
+            self.assertEqual(self.client_for(u).get(url).status_code, 200)
+        self.assertEqual(self.client_for(self.dev2).get(url).status_code, 404)  # not their project
+        self.assertEqual(self.set_status(self.dev2, self.sqli, "FIX_CLAIMED").status_code, 404)
+        self.assertEqual(self.rescan(self.dev2, self.sqli).status_code, 404)
+
+    def test_status_changes_are_role_checked_audited_and_rescored(self):
+        self.assertEqual(self.scan.security_score, 0)
+        self.assertEqual(self.set_status(self.aud, self.sqli, "FIX_CLAIMED").status_code, 403)
+        r = self.set_status(self.dev, self.sqli, "VERIFIED_FIXED")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("only by a re-scan", str(r.data))
+        self.assertEqual(self.set_status(self.dev, self.sqli, "BOGUS").status_code, 400)
+        r = self.set_status(self.dev, self.sqli, "FIX_CLAIMED", note="parameterized the query")
+        self.assertEqual((r.status_code, r.data["status"]), (200, "FIX_CLAIMED"))
+        log = AuditLog.objects.filter(action="FINDING_STATUS_CHANGED").get()
+        self.assertEqual((log.user, log.details["status_before"], log.details["status_after"], log.details["note"]),
+                         (self.dev, "OPEN", "FIX_CLAIMED", "parameterized the query"))
+        # every non-INFO finding marked a false positive: the score recovers (FIX_CLAIMED still counts)
+        for v in self.scan.vulnerabilities.exclude(severity="INFO").exclude(id=self.sqli.id):
+            self.assertEqual(self.set_status(self.admin, v, "FALSE_POSITIVE").status_code, 200)
+        self.scan.refresh_from_db()
+        self.assertEqual(self.scan.security_score, 75)  # only the FIX_CLAIMED CRITICAL is left: 100 - 25
+        self.assertEqual(self.set_status(self.dev, self.sqli, "FIX_CLAIMED").status_code, 200)  # no-op
+        self.assertEqual(AuditLog.objects.filter(action="FINDING_STATUS_CHANGED", entity_id=self.sqli.id).count(), 1)
+
+    def test_rescan_requires_a_fix_claim_and_runs_only_the_reporting_tools(self):
+        self.assertEqual(self.rescan(self.dev, self.sqli).status_code, 409)
+        self.set_status(self.dev, self.sqli, "FIX_CLAIMED")
+        self.assertEqual(self.rescan(self.aud, self.sqli).status_code, 403)
+        r = self.rescan(self.dev, self.sqli)
+        self.assertEqual(r.status_code, 202)
+        self.assertEqual((r.data["scan_kind"], str(r.data["rescan_finding"])), ("RESCAN", str(self.sqli.id)))
+        self.assertEqual(sorted(t["tool"] for t in r.data["tool_runs"]), ["SEMGREP", "ZAP"])
+        self.assertTrue(AuditLog.objects.filter(action="RESCAN_TRIGGERED").exists())
+        # while it runs: no second scan, and the claim cannot be flipped under the worker
+        self.assertEqual(self.rescan(self.dev, self.sqli).status_code, 409)
+        self.assertEqual(self.set_status(self.dev, self.sqli, "OPEN").status_code, 409)
+
+    def claim_and_rescan(self, finding, zap_alerts, results):
+        self.set_status(self.dev, finding, "FIX_CLAIMED")
+        scan_id = self.rescan(self.dev, finding).data["id"]
+        rescan = self.run_mocked(scan_id, zap_alerts, results)
+        finding.refresh_from_db()
+        return rescan
+
+    def test_fixed_code_becomes_verified_fixed(self):
+        fixed_zap = [a for a in self.ZAP_ALERTS if a["cweid"] != "89"]
+        fixed_sg = [r for r in DEMO_RESULTS if "sqli" not in r["check_id"]]
+        rescan = self.claim_and_rescan(self.sqli, fixed_zap, fixed_sg)
+        self.assertEqual(rescan.status, "COMPLETED")
+        self.assertIsNone(rescan.security_score)  # targeted re-scans get no score
+        self.assertEqual(self.sqli.status, "VERIFIED_FIXED")
+        self.assertEqual(self.sqli.verified_fixed_scan_id, rescan.id)
+        self.assertIsNone(self.sqli.status_changed_by)
+        log = AuditLog.objects.get(action="FINDING_VERIFIED_FIXED")
+        self.assertEqual((log.details["outcome"], log.details["set_by"]), ("ABSENT", "re-scan worker"))
+        # verified fixed is final for clients
+        self.assertEqual(self.set_status(self.dev, self.sqli, "OPEN").status_code, 409)
+        # the next full scan uses the last FULL scan as its baseline, not the targeted re-scan
+        from . import services
+        nxt = services.create_scan(self.project, self.dev, ["HEADERS"])
+        self.assertTrue(any(f.id == self.sqli.id for f in services.previous_index(nxt).findings))
+
+    def test_still_vulnerable_reopens(self):
+        self.claim_and_rescan(self.sqli, self.ZAP_ALERTS, DEMO_RESULTS)
+        self.assertEqual(self.sqli.status, "OPEN")
+        self.assertEqual(AuditLog.objects.get(action="FINDING_REOPENED").details["outcome"], "PRESENT")
+
+    def test_failed_tool_is_inconclusive_and_never_verifies(self):
+        self.set_status(self.dev, self.sqli, "FIX_CLAIMED")
+        scan_id = self.rescan(self.dev, self.sqli).data["id"]
+        boom = mock.Mock(side_effect=services_tool_error())
+        with mock.patch.dict(tasks.RUNNERS, {"SEMGREP": boom}):
+            from .tools import zap
+            orig = zap.run
+            zap_factory = lambda: httpx.Client(base_url="http://zap:8080",
+                                               transport=httpx.MockTransport(FakeZap(alerts=[])))
+            with mock.patch("apps.scans.tools.zap.sleep", lambda s: None), \
+                 mock.patch.dict(tasks.RUNNERS, {"ZAP": lambda **kw: orig(client_factory=zap_factory, **kw)}):
+                tasks.run_scan(scan_id)
+        self.sqli.refresh_from_db()
+        self.assertEqual(ScanJob.objects.get(id=scan_id).status, "PARTIAL")
+        self.assertEqual(self.sqli.status, "FIX_CLAIMED")  # ZAP saw nothing, but Semgrep did not run
+        self.assertEqual(AuditLog.objects.get(action="RESCAN_INCONCLUSIVE").details["outcome"], "UNKNOWN")
+
+    def test_rescan_of_code_finding_needs_source(self):
+        sast_only = self.scan.vulnerabilities.get(cwe_id="CWE-79", line_number=18)
+        self.set_status(self.dev, sast_only, "FIX_CLAIMED")
+        from apps.projects import source
+        source.remove_project_sources(self.project.id)
+        r = self.rescan(self.dev, sast_only)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("needs source", str(r.data))
+
+    def test_false_positive_carries_into_the_next_full_scan(self):
+        csrf = self.scan.vulnerabilities.get(cwe_id="CWE-352")
+        self.set_status(self.dev, csrf, "FALSE_POSITIVE")
+        nxt = self.run_pipeline(self.ZAP_ALERTS)
+        self.assertEqual(nxt.vulnerabilities.get(cwe_id="CWE-352").status, "FALSE_POSITIVE")
+
+
+def services_tool_error():
+    from .services import ToolError
+    return ToolError("Semgrep is unreachable.")

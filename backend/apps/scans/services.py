@@ -49,15 +49,18 @@ def expire_stale_scans(project):
         finalize(scan)
 
 
-def create_scan(project, user, scan_types):
-    scan = ScanJob.objects.create(project=project, triggered_by=user, scan_types=list(scan_types))
+def create_scan(project, user, scan_types, rescan_finding=None):
+    kind = ScanJob.Kind.RESCAN if rescan_finding is not None else ScanJob.Kind.FULL
+    scan = ScanJob.objects.create(project=project, triggered_by=user, scan_types=list(scan_types),
+                                  scan_kind=kind, rescan_finding=rescan_finding)
     ScanToolRun.objects.bulk_create([ScanToolRun(scan_job=scan, tool=TYPE_TO_TOOL[t]) for t in scan_types])
     return scan
 
 
 def previous_index(scan):
     """Findings of the project's most recent finished scan before this one, for first_seen and triage carry-over."""
-    prev = (ScanJob.objects.filter(project=scan.project, created_at__lt=scan.created_at,
+    # Targeted re-scans run a subset of tools, so they never serve as the baseline for later scans.
+    prev = (ScanJob.objects.filter(project=scan.project, created_at__lt=scan.created_at, scan_kind=ScanJob.Kind.FULL,
                                    status__in=(ScanJob.Status.COMPLETED, ScanJob.Status.PARTIAL))
             .order_by("-created_at").first())
     return regression.ScanIndex(prev.vulnerabilities.all() if prev else [])
@@ -111,8 +114,9 @@ def finalize(scan):
         scan.status = ScanJob.Status.PARTIAL
     else:
         scan.status = ScanJob.Status.FAILED
+    # A targeted re-scan runs only some tools, so a score for it would not be comparable: none is given.
     scan.security_score = (scoring.security_score(scan.vulnerabilities.values_list("severity", "status"))
-                           if done else None)
+                           if done and scan.scan_kind == ScanJob.Kind.FULL else None)
     scan.completed_at = timezone.now()
     scan.save(update_fields=["status", "security_score", "completed_at"])
     return scan
@@ -238,3 +242,48 @@ def attach_patches(scan):
             v.remediation_guidance = note + ("\n\n" + v.remediation_guidance if v.remediation_guidance else "")
         v.save(update_fields=["remediation_patch", "remediation_guidance", "updated_at"])
     return made
+
+
+# ------------------------------------------------------------------ triage and re-scan verification (Doc 03 phase 5)
+TOOL_TO_TYPE = {tool: t for t, tool in TYPE_TO_TOOL.items()}
+
+
+def rescan_types(finding):
+    """The scan types whose tools originally reported this finding: a targeted re-scan runs only those."""
+    return sorted({TOOL_TO_TYPE[t] for t in (finding.source_tools or []) if t in TOOL_TO_TYPE})
+
+
+def rescore(scan):
+    """Re-compute a finished FULL scan's Security Score after a finding's status changed (Doc 02 s.4)."""
+    if scan.scan_kind != ScanJob.Kind.FULL or scan.security_score is None:
+        return
+    scan.security_score = scoring.security_score(scan.vulnerabilities.values_list("severity", "status"))
+    scan.save(update_fields=["security_score"])
+
+
+RESCAN_AUDIT = {"VERIFIED_FIXED": "FINDING_VERIFIED_FIXED", "OPEN": "FINDING_REOPENED"}
+
+
+def verify_rescan(scan):
+    """Run by the worker when a targeted re-scan ends. The only code path that sets VERIFIED_FIXED.
+
+    ABSENT (every tool that reported it ran and none matched) -> VERIFIED_FIXED; PRESENT -> OPEN;
+    UNKNOWN (a tool failed) -> stays FIX_CLAIMED. A finding moved off FIX_CLAIMED meanwhile is left alone."""
+    if scan.scan_kind != ScanJob.Kind.RESCAN or not scan.rescan_finding_id:
+        return None
+    tools_ok = regression.tools_ok_from_runs(list(scan.tool_runs.all()))
+    index = regression.ScanIndex(scan.vulnerabilities.all())
+    with transaction.atomic():
+        v = Vulnerability.objects.select_for_update().select_related("scan_job").get(id=scan.rescan_finding_id)
+        outcome = regression.presence(v, index, tools_ok)
+        before, after = v.status, regression.rescan_status(v.status, outcome)
+        if after != before:
+            v.status, v.status_changed_by = after, None  # set by the worker, not a person
+            if after == Vulnerability.Status.VERIFIED_FIXED:
+                v.verified_fixed_scan = scan
+            v.save(update_fields=["status", "status_changed_by", "verified_fixed_scan", "updated_at"])
+            rescore(v.scan_job)
+        action = RESCAN_AUDIT.get(after, "RESCAN_INCONCLUSIVE") if after != before else "RESCAN_INCONCLUSIVE"
+        audit(scan, action, finding=str(v.id), outcome=outcome, status_before=before, status_after=after,
+              tools_ok=sorted(tools_ok), set_by="re-scan worker")  # user = who requested the re-scan
+    return outcome

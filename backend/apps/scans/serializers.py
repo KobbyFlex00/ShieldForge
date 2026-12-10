@@ -36,7 +36,7 @@ class ScanSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ScanJob
-        fields = ["id", "project", "project_name", "target_url", "scan_kind", "scan_types", "status",
+        fields = ["id", "project", "project_name", "target_url", "scan_kind", "rescan_finding", "scan_types", "status",
                   "security_score", "triggered_by_email", "created_at", "started_at", "completed_at",
                   "tool_runs", "finding_counts"]
         read_only_fields = fields
@@ -71,3 +71,11 @@ class NetworkServiceSerializer(serializers.ModelSerializer):
         model = NetworkService
         fields = ["id", "host", "port", "protocol", "state", "service_name", "service_version"]
         read_only_fields = fields
+
+
+class FindingStatusSerializer(serializers.Serializer):
+    status = serializers.ChoiceField(
+        choices=["OPEN", "FIX_CLAIMED", "FALSE_POSITIVE"],
+        help_text="VERIFIED_FIXED is set only by the re-scan worker. OPEN reverts a claim or a false-positive mark.")
+    note = serializers.CharField(required=False, allow_blank=True, max_length=500,
+                                 help_text="Optional reason, kept in the audit log.")

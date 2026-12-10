@@ -28,6 +28,33 @@ def visible_scans(user):
     return ScanJob.objects.filter(project__in=visible_projects(user)).select_related("project", "triggered_by")
 
 
+def queue_scan(request, project, scan_types, rescan_finding=None):
+    """Scope re-check, one-active-scan rule, audit, and dispatch. Shared by trigger and finding re-scan."""
+    try:
+        services.recheck_scope(project)
+    except scope.ScopeError as exc:  # logged outside any transaction so the record survives the 400
+        audit.record(request, "SCAN_BLOCKED", "project", entity_id=project.id, reason=str(exc))
+        raise serializers.ValidationError({"project": f"Target failed the scope re-check: {exc}"})
+    try:
+        with transaction.atomic():
+            project = type(project).objects.select_for_update().get(id=project.id)  # serialize triggers
+            services.expire_stale_scans(project)
+            if ScanJob.objects.filter(project=project, status__in=services.ACTIVE).exists():
+                return Response({"detail": "A scan is already running for this project."}, status=409)
+            scan = services.create_scan(project, request.user, scan_types, rescan_finding=rescan_finding)
+            if rescan_finding is None:
+                audit.record(request, "SCAN_TRIGGERED", "scan", entity_id=scan.id, project=str(project.id),
+                             target=project.target_url, scan_types=scan_types, attested=True)
+            else:
+                audit.record(request, "RESCAN_TRIGGERED", "scan", entity_id=scan.id, project=str(project.id),
+                             target=project.target_url, scan_types=scan_types, finding=str(rescan_finding.id))
+            transaction.on_commit(lambda: tasks.run_scan.delay(str(scan.id)))
+    except IntegrityError:  # lost a race with a concurrent trigger: the DB constraint caught it
+        return Response({"detail": "A scan is already running for this project."}, status=409)
+    scan = visible_scans(request.user).prefetch_related("tool_runs").get(id=scan.id)
+    return Response(ScanSerializer(scan).data, status=202)
+
+
 class ScanViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
     serializer_class = ScanSerializer
 
@@ -82,25 +109,7 @@ class ScanViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.Gen
         elif "SAST" in scan_types and not has_source:
             raise serializers.ValidationError(
                 {"scan_types": "SAST needs source code: link a Git repository or upload a ZIP first."})
-        try:
-            services.recheck_scope(project)
-        except scope.ScopeError as exc:  # logged outside any transaction so the record survives the 400
-            audit.record(request, "SCAN_BLOCKED", "project", entity_id=project.id, reason=str(exc))
-            raise serializers.ValidationError({"project": f"Target failed the scope re-check: {exc}"})
-        try:
-            with transaction.atomic():
-                project = type(project).objects.select_for_update().get(id=project.id)  # serialize triggers
-                services.expire_stale_scans(project)
-                if ScanJob.objects.filter(project=project, status__in=services.ACTIVE).exists():
-                    return Response({"detail": "A scan is already running for this project."}, status=409)
-                scan = services.create_scan(project, request.user, scan_types)
-                audit.record(request, "SCAN_TRIGGERED", "scan", entity_id=scan.id, project=str(project.id),
-                             target=project.target_url, scan_types=scan_types, attested=True)
-                transaction.on_commit(lambda: tasks.run_scan.delay(str(scan.id)))
-        except IntegrityError:  # lost a race with a concurrent trigger: the DB constraint caught it
-            return Response({"detail": "A scan is already running for this project."}, status=409)
-        scan = visible_scans(request.user).prefetch_related("tool_runs").get(id=scan.id)
-        return Response(ScanSerializer(scan).data, status=202)
+        return queue_scan(request, project, scan_types)
 
     @extend_schema(responses=FindingSerializer(many=True),
                    parameters=[OpenApiParameter("severity", OpenApiTypes.STR, enum=SEVERITY_VALUES),
