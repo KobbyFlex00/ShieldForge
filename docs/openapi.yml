@@ -525,6 +525,35 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaginatedHeaderAuditList'
           description: ''
+  /api/v1/scans/{id}/services/:
+    get:
+      operationId: scans_services_list
+      description: Open ports and services discovered by Nmap, by port.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        description: A UUID string identifying this scan job.
+        required: true
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      tags:
+      - scans
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedNetworkServiceList'
+          description: ''
   /api/v1/scans/trigger/:
     post:
       operationId: scans_trigger_create
@@ -832,6 +861,39 @@ components:
       description: |-
         * `DNS_TXT` - DNS_TXT
         * `FILE_TOKEN` - FILE_TOKEN
+    NetworkService:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        host:
+          type: string
+          readOnly: true
+        port:
+          type: integer
+          readOnly: true
+        protocol:
+          type: string
+          readOnly: true
+        state:
+          type: string
+          readOnly: true
+        service_name:
+          type: string
+          readOnly: true
+        service_version:
+          type: string
+          readOnly: true
+      required:
+      - host
+      - id
+      - port
+      - protocol
+      - service_name
+      - service_version
+      - state
     PaginatedAllowlistList:
       type: object
       required:
@@ -924,6 +986,29 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/HeaderAudit'
+    PaginatedNetworkServiceList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/NetworkService'
     PaginatedProjectList:
       type: object
       required:

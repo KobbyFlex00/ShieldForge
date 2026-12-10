@@ -16,7 +16,8 @@ from sfcore import scope
 
 from . import services, tasks
 from .models import ScanJob, Severity
-from .serializers import (FindingSerializer, HeaderAuditSerializer, ScanSerializer, TriggerSerializer)
+from .serializers import (FindingSerializer, HeaderAuditSerializer, NetworkServiceSerializer, ScanSerializer,
+                          TriggerSerializer)
 
 SEVERITY_ORDER = {s: i for i, s in enumerate(["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"])}
 SEVERITY_VALUES = list(Severity.values)  # module level: inside the viewset body `list` is the list() action
@@ -124,3 +125,11 @@ class ScanViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.Gen
                                                                 h.item_type, h.header_name))
         page = self.paginate_queryset(rows)
         return self.get_paginated_response(HeaderAuditSerializer(page, many=True).data)
+
+    @extend_schema(responses=NetworkServiceSerializer(many=True))
+    @action(detail=True, methods=["get"], url_path="services")
+    def network_services(self, request, pk=None):
+        """Open ports and services discovered by Nmap, by port."""
+        scan = self.get_object()
+        page = self.paginate_queryset(list(scan.services.order_by("port", "protocol")))
+        return self.get_paginated_response(NetworkServiceSerializer(page, many=True).data)

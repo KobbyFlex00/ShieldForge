@@ -8,22 +8,9 @@ from sfcore import scope
 
 from . import services
 from .models import ScanJob, ScanToolRun
-from .tools import headers, semgrep, zap
+from .tools import headers, nmap, semgrep, zap
 
-# Tools that are wired up. The rest fail cleanly with a message, so the scan ends PARTIAL, not stuck.
-COMING_LATER = {
-    "NMAP": "Nmap service discovery is added in Phase 2 batch 4.",
-}
-
-
-def _later(message):
-    def runner(**_):
-        raise services.ToolError(message)
-    return runner
-
-
-RUNNERS = {"HEADERS": headers.run, "ZAP": zap.run, "SEMGREP": semgrep.run,
-           **{tool: _later(msg) for tool, msg in COMING_LATER.items()}}
+RUNNERS = {"HEADERS": headers.run, "ZAP": zap.run, "SEMGREP": semgrep.run, "NMAP": nmap.run}
 
 
 @shared_task(acks_late=True, soft_time_limit=60 * 28)

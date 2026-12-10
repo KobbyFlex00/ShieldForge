@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from .models import HeaderAudit, ScanJob, ScanToolRun, Vulnerability
+from .models import HeaderAudit, NetworkService, ScanJob, ScanToolRun, Vulnerability
 from .services import ALL_SCAN_TYPES
 
 
@@ -63,4 +63,11 @@ class HeaderAuditSerializer(serializers.ModelSerializer):
         model = HeaderAudit
         fields = ["id", "item_type", "header_name", "observed_value", "is_compliant", "severity",
                   "recommended_config", "vulnerability"]
+        read_only_fields = fields
+
+
+class NetworkServiceSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = NetworkService
+        fields = ["id", "host", "port", "protocol", "state", "service_name", "service_version"]
         read_only_fields = fields

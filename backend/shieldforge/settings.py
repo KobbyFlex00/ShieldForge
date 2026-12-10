@@ -158,6 +158,14 @@ SOURCE_MAX_FILES = int(os.environ.get("SOURCE_MAX_FILES", "20000"))
 SOURCE_MAX_BYTES = int(os.environ.get("SOURCE_MAX_MB", "300")) * 1024 * 1024  # expanded / cloned size
 GIT_CLONE_TIMEOUT = int(os.environ.get("GIT_CLONE_TIMEOUT", "120"))
 SEMGREP_URL = os.environ.get("SEMGREP_URL", "http://semgrep:8090")
+NMAP_URL = os.environ.get("NMAP_URL", "http://nmap-ctl:8091")
+# Common web/mail/file ports plus every "risky" admin/database port from Doc 02 (the target's own port is
+# always added). An explicit list, so the risky ports are always covered.
+_DEFAULT_NMAP_PORTS = ("21,22,23,25,53,80,110,111,135,139,143,443,445,465,587,993,995,1433,1521,2049,2375,2376,"
+                       "3000,3306,3389,5000,5432,5900,5984,6379,8000,8008,8080,8081,8443,8888,9000,9090,9200,9300,"
+                       "11211,27017")
+NMAP_PORTS = [int(p) for p in (os.environ.get("NMAP_PORTS") or _DEFAULT_NMAP_PORTS).split(",") if p.strip()]
+NMAP_MAX_RATE = int(os.environ.get("NMAP_MAX_RATE", "100"))    # packets per second
 
 CORS_ALLOWED_ORIGINS = env_list("CORS_ALLOWED_ORIGINS", "")
 CORS_ALLOW_CREDENTIALS = False

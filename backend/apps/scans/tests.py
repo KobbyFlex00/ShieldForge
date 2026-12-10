@@ -32,7 +32,8 @@ TEST_SOURCES = tempfile.mkdtemp(prefix="sf-test-sources-")
 
 
 # Tests must never drive the real ZAP or Semgrep containers, nor touch the real source volume.
-@override_settings(ZAP_API_KEY="", SEMGREP_URL="http://127.0.0.1:9", SOURCE_ROOT=TEST_SOURCES)
+@override_settings(ZAP_API_KEY="", SEMGREP_URL="http://127.0.0.1:9", NMAP_URL="http://127.0.0.1:9",
+                   SOURCE_ROOT=TEST_SOURCES)
 class Base(TestCase):
     @classmethod
     def setUpTestData(cls):
@@ -636,3 +637,74 @@ class GitCloneTests(Base):
             with self.assertRaisesRegex(source.SourceError, "is the repository public"):
                 source.clone_git(self.project.id, "s2", "https://github.com/acme/private")
         self.assertFalse(os.path.exists(source.abs_path(f"{self.project.id}/scan-s2")))
+
+
+# ---------------------------------------------------------------------------------------------- Batch 4
+NMAP_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE nmaprun>
+<nmaprun><host><ports>
+<port protocol="tcp" portid="5000"><state state="open"/><service name="http" product="Werkzeug httpd" version="3.1.9"/></port>
+<port protocol="tcp" portid="6379"><state state="open"/><service name="redis"/></port>
+</ports></host></nmaprun>"""
+
+
+def fake_nmap(xml=NMAP_XML, status=200, seen=None):
+    def handler(request):
+        import json
+        if seen is not None:
+            seen.append(json.loads(request.content))
+        body = {"xml": xml, "command": "nmap -sT ..."} if status == 200 else {"error": "Nmap exited with code 1."}
+        return httpx.Response(status, json=body)
+    return lambda: httpx.Client(base_url="http://nmap-ctl:8091", transport=httpx.MockTransport(handler))
+
+
+class NmapRunnerTests(Base):
+    def run_nmap(self, **kw):
+        from . import services
+        from .tools import nmap
+        # created finished, so repeated calls do not trip the one-active-scan constraint
+        scan = ScanJob.objects.create(project=self.project, scan_types=["NMAP"], status="COMPLETED")
+        raw = nmap.run(run=None, scan=scan, target=PUBLIC, prev_index=services.previous_index(scan), **kw)
+        return scan, raw
+
+    def test_sends_only_the_pinned_ip_and_records_services(self):
+        seen = []
+        scan, raw = self.run_nmap(client_factory=fake_nmap(seen=seen))
+        self.assertEqual(seen[0]["ip"], "172.18.0.5")  # the scope-checked address, never a hostname
+        self.assertIn(5000, seen[0]["ports"])          # the target's own port is always scanned
+        self.assertEqual(sorted(scan.services.values_list("port", "service_name")), [(5000, "http"), (6379, "redis")])
+        redis = scan.vulnerabilities.get(parameter="6379/tcp")
+        self.assertEqual((redis.severity, redis.cwe_id, redis.source_tools), ("MEDIUM", "CWE-284", ["NMAP"]))
+        self.assertEqual(scan.vulnerabilities.get(parameter="5000/tcp").severity, "INFO")
+        self.assertEqual(raw["open_ports"][0]["service"], "http")
+
+    def test_errors_are_clean(self):
+        from .services import ToolError
+        with self.assertRaisesRegex(ToolError, "Nmap failed: Nmap exited"):
+            self.run_nmap(client_factory=fake_nmap(status=502))
+        with self.assertRaisesRegex(ToolError, "not valid XML"):
+            self.run_nmap(client_factory=fake_nmap(xml="<nmaprun"))
+        def refuse(request):
+            raise httpx.ConnectError("refused")
+        with self.assertRaisesRegex(ToolError, "not reachable"):
+            self.run_nmap(client_factory=lambda: httpx.Client(transport=httpx.MockTransport(refuse)))
+
+    def test_full_scan_completes_and_services_endpoint(self):
+        from .tools import nmap
+        scan_id = self.trigger(self.dev, scan_types=["HEADERS", "NMAP"]).data["id"]
+        orig = nmap.run
+        with mock.patch.object(http, "fetch", side_effect=fake_fetch), \
+             mock.patch.dict(tasks.RUNNERS, {"NMAP": lambda **kw: orig(client_factory=fake_nmap(), **kw)}):
+            tasks.run_scan(scan_id)
+        self.assertEqual(ScanJob.objects.get(id=scan_id).status, "COMPLETED")
+        r = self.client_for(self.aud).get(f"/api/v1/scans/{scan_id}/services/")
+        self.assertEqual([(s["port"], s["service_version"]) for s in r.data["results"]],
+                         [(5000, "Werkzeug httpd 3.1.9"), (6379, "")])
+        self.assertEqual(self.client_for(self.dev2).get(f"/api/v1/scans/{scan_id}/services/").status_code, 404)
+
+    def test_nmap_findings_never_correlate(self):
+        """A tcp:// endpoint normalizes to "/" but must not be matched against route handlers."""
+        from . import services
+        scan, _ = self.run_nmap(client_factory=fake_nmap())
+        dast = [v for v in scan.vulnerabilities.all() if set(v.source_tools) & {"ZAP", "HEADERS"}]
+        self.assertEqual(dast, [])

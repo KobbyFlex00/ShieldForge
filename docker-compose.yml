@@ -6,6 +6,8 @@
 #           demo target can never reach the database or Redis.
 #   scan  - scanners and scan targets: ZAP, the demo target, plus the API/worker that drive them.
 #   sast  - internal (no internet): the worker and the Semgrep runner only.
+#   nmapctl - internal: the worker and the Nmap runner's control port only. The runner also joins `scan`
+#           to reach targets, but listens on its nmapctl address alone, so targets cannot call it.
 # Source code lives in the `sources` volume: read-write for the API/worker, read-only for Semgrep.
 # The Docker socket is never mounted anywhere.
 services:
@@ -54,6 +56,9 @@ services:
       SOURCE_MAX_MB: ${SOURCE_MAX_MB:-300}
       GIT_CLONE_TIMEOUT: ${GIT_CLONE_TIMEOUT:-120}
       SEMGREP_URL: http://semgrep:8090
+      NMAP_URL: http://nmap-ctl:8091
+      NMAP_MAX_RATE: ${NMAP_MAX_RATE:-100}
+      NMAP_PORTS: ${NMAP_PORTS:-}
     volumes: ["./backend:/app", "sources:/sources"]   # dev: live code reload; `makemigrations` output lands on the host
     ports: ["127.0.0.1:8000:8000"]
     networks: [core, scan]        # scan: resolves targets for the scope checks at registration and trigger
@@ -67,7 +72,7 @@ services:
     command: celery -A shieldforge worker --loglevel=info
     environment: *backend_env
     volumes: ["./backend:/app", "sources:/sources"]
-    networks: [core, scan, sast]
+    networks: [core, scan, sast, nmapctl]
     depends_on: [backend]
 
   zap:
@@ -100,6 +105,21 @@ services:
     security_opt: ["no-new-privileges:true"]
     mem_limit: 2g
 
+  nmap:
+    restart: unless-stopped
+    build: ./nmap-runner
+    environment:
+      BIND_HOST: nmap-ctl
+    networks:
+      scan: {}                       # reaches scan targets (TCP connect scans only)
+      nmapctl:
+        aliases: [nmap-ctl]          # the only address the control port listens on
+    read_only: true
+    tmpfs: ["/tmp:size=64m"]
+    cap_drop: [ALL]                  # -sT needs no raw sockets
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+
   demo-target:
     restart: unless-stopped
     build: ./demo-target
@@ -114,6 +134,8 @@ networks:
     internal: true
   scan: {}
   sast:
+    internal: true
+  nmapctl:
     internal: true
 
 volumes:

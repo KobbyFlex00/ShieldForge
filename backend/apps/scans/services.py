@@ -145,7 +145,7 @@ def correlate_and_record(scan, prev_index, use_correlation=True):
         return
     sast = run.raw_output.get("findings") or []
     dast_rows = [v for v in scan.vulnerabilities.all()
-                 if set(v.source_tools or []) & regression.DAST_TOOLS and v.endpoint_url]
+                 if set(v.source_tools or []) & {"ZAP", "HEADERS"} and v.endpoint_url]  # not NMAP: no route
     pairs = []
     if use_correlation and sast and dast_rows:
         resolve = _resolver(scan, run.raw_output["workspace"])
