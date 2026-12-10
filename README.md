@@ -27,7 +27,24 @@ verified findings with secure-code patches). Design docs: `ShieldForge_Project_D
 | Web UI (Doc 04 screens): login, Dashboard (KPI cards from `GET /dashboard/summary/`, per-project score trend, worst projects first), Projects + ZIP/Git source + verification, New Scan wizard, scan progress and history, findings list with PDF/JSON export, Patch Viewer with triage and Re-Scan to Verify, Hardening Lab with copyable Nginx/Apache/PHP/Python config, Admin console (users and roles, target allowlist with lab-mode toggle, filterable audit log; Auditors read-only) | Done; walked through in the browser as Admin, Developer and Auditor |
 | Free production deployment (Oracle Cloud Always Free VM + Caddy + Vercel) | Ready; see [docs/DEPLOY.md](docs/DEPLOY.md) |
 
-## First run (local, Docker)
+## Running it (Windows, one command)
+
+Needs Docker Desktop (give it about 8 GB of memory: ZAP and Semgrep can each use up to 2 GB) and Node.js LTS.
+From the `ShieldForge` folder, double-click **`start.cmd`** or run:
+
+```powershell
+.\start.cmd              # start everything and open http://localhost:3000
+.\start.cmd -Stop        # stop the Docker stack (data is kept); close the "ShieldForge web app" window too
+.\start.cmd -NoBrowser   # start without opening the browser
+```
+
+It is safe to run every time. It starts Docker Desktop if needed, then on the first run it also creates `.env`
+with random secrets, creates the Admin, demo Developer and demo Auditor accounts (their passwords are printed
+**once**, so save them) and installs the frontend packages. The web app runs in its own window; the
+deliberately vulnerable demo app is pre-allowlisted, so register it as `http://demo-target:5000`.
+Everything listens on this computer only.
+
+## First run by hand (local, Docker)
 
 ```bash
 cp .env.example .env          # then edit the secrets
