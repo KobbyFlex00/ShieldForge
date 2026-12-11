@@ -20,6 +20,13 @@ jobs:
         run: docker run --rm -v "$PWD/semgrep-runner/rules:/rules:ro" --entrypoint semgrep semgrep/semgrep:1.188.0 --test --metrics=off --disable-version-check /rules
   django-check:
     runs-on: ubuntu-latest
+    services:
+      postgres:  # same database as the app: some queries (e.g. DISTINCT ON in the dashboard) are Postgres-only
+        image: postgres:16
+        env: {POSTGRES_USER: shieldforge, POSTGRES_PASSWORD: shieldforge, POSTGRES_DB: shieldforge}
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U shieldforge" --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -29,7 +36,7 @@ jobs:
         working-directory: backend
         env:
           DJANGO_DEBUG: "true"
-          DATABASE_URL: sqlite:///ci.sqlite3
+          DATABASE_URL: postgres://shieldforge:shieldforge@localhost:5432/shieldforge
         run: |
           python manage.py check
           python manage.py makemigrations --check --dry-run   # fails if a model change has no committed migration
