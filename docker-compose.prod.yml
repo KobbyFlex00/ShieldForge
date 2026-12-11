@@ -37,6 +37,10 @@ services:
     environment: *prod_env
     volumes: !override ["sources:/sources"]
 
+  beat:
+    environment: *prod_env
+    volumes: !override []
+
   demo-target:
     ports: !reset []                 # scan network only: ShieldForge can scan it, the internet cannot reach it
 

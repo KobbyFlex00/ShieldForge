@@ -4,6 +4,7 @@ import { useParams, useSearchParams } from 'next/navigation';
 import { Suspense, useCallback, useEffect, useState } from 'react';
 import { useUser } from '../../../../components/AppShell';
 import ScanHistory from '../../../../components/ScanHistory';
+import ScheduleCard from '../../../../components/ScheduleCard';
 import { Button, ButtonLink, Card, CopyButton, ErrorBox, Loading, Notice, VerificationBadge, formatDate } from '../../../../components/ui';
 import { api, canWrite } from '../../../../lib/api';
 
@@ -47,6 +48,7 @@ function Project() {
         <SourceCard project={project} onChange={setProject} canEdit={canWrite(user)} />
       </div>
       {!scannable && <VerifyPanel project={project} onVerified={setProject} canEdit={canWrite(user)} />}
+      <ScheduleCard project={project} canEdit={canWrite(user)} />
       <Card title="Scan history"><ScanHistory project={project.id} /></Card>
     </>
   );

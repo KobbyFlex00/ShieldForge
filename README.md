@@ -7,7 +7,7 @@ verified findings with secure-code patches). Design docs: `ShieldForge_Project_D
 
 | Area | State |
 |---|---|
-| Core logic (`backend/sfcore`): scope/anti-SSRF validator, ownership-verification checks, severity mapping, Security Score, fingerprints, DAST+SAST correlation with Flask/Django/PHP route resolution, re-scan/regression matching, header/cookie audit rules, ZAP/Semgrep/Nmap normalization, safe ZIP extraction, patch scope + template seeds | Done, **82 unit tests pass** |
+| Core logic (`backend/sfcore`): scope/anti-SSRF validator, ownership-verification checks, severity mapping, Security Score, fingerprints, DAST+SAST correlation with Flask/Django/PHP route resolution, re-scan/regression matching, header/cookie audit rules, ZAP/Semgrep/Nmap normalization, safe ZIP extraction, patch scope + template seeds | Done, **98 unit tests pass** |
 | Django API: users + JWT (login/refresh/logout), RBAC + object-level access, projects (scope-validated registration, ownership verification), admin users/allowlist/audit-log | Running; 41-check API smoke test passes (auth, RBAC, 404 isolation, anti-SSRF, audit log) |
 | Data model: all 10 tables from Doc 05 | Done, migrations committed |
 | Frontend (Next.js 16 + React 19): API client (in-memory access token, silent refresh), `/api/v1` proxy | Builds; login/refresh verified through the proxy |
@@ -25,6 +25,7 @@ verified findings with secure-code patches). Design docs: `ShieldForge_Project_D
 | Finding triage and re-scan verification: `GET /findings/{id}/`, `PATCH /findings/{id}/status/` (FIX_CLAIMED, FALSE_POSITIVE, OPEN; audit-logged, score recomputed), `POST /findings/{id}/rescan/` runs only the tools that reported the finding; only the worker sets VERIFIED_FIXED, a still-present finding reopens, a failed tool leaves it FIX_CLAIMED | Done (Phase 3 batch 2); live demo: unpatched app reopened, patched app verified fixed |
 | PDF and JSON reports: `GET /scans/{id}/report/pdf/` (executive summary, top risks, coverage, every finding with its red/green patch and HTTP evidence, headers and cookies, open ports) and `/report/json/` (same report, every field); all roles that can see the scan, audit-logged, statuses as of export | Done (Phase 3 batch 3) |
 | Web UI (Doc 04 screens): login, Dashboard (KPI cards from `GET /dashboard/summary/`, per-project score trend, worst projects first), Projects + ZIP/Git source + verification, New Scan wizard, scan progress and history, findings list with PDF/JSON export, Patch Viewer with triage and Re-Scan to Verify, Hardening Lab with copyable Nginx/Apache/PHP/Python config, Admin console (users and roles, target allowlist with lab-mode toggle, filterable audit log; Auditors read-only) | Done; walked through in the browser as Admin, Developer and Auditor |
+| Continuous monitoring: per-project scan schedules (daily/weekly, chosen tools, audit-logged standing authorization) run by a Celery `beat` service through the same verification and scope re-checks as manual scans, plus "Run schedule now"; after every full scan, alerts for new critical/high findings, regressed verified fixes (matched by URL + parameter, or file for code-only findings) and Security Score drops of 10+ points, and for blocked or failed scheduled scans; alerts go to the project owner and admins in the app (bell + `/alerts`) and by email (local Mailpit inbox) | Done; live test: beat started a due schedule, a scheduled scan of the demo app raised a CRITICAL regression alert, the email reached Mailpit |
 | Free production deployment (Oracle Cloud Always Free VM + Caddy + Vercel) | Ready; see [docs/DEPLOY.md](docs/DEPLOY.md) |
 
 ## Running it (Windows, one command)
@@ -42,7 +43,8 @@ It is safe to run every time. It starts Docker Desktop if needed, then on the fi
 with random secrets, creates the Admin, demo Developer and demo Auditor accounts (their passwords are printed
 **once**, so save them) and installs the frontend packages. The web app runs in its own window; the
 deliberately vulnerable demo app is pre-allowlisted, so register it as `http://demo-target:5000`.
-Everything listens on this computer only.
+Alert emails land in a local test inbox, Mailpit, at http://localhost:8025 (nothing is ever sent to real
+addresses). Everything listens on this computer only.
 
 ## First run by hand (local, Docker)
 

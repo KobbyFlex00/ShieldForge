@@ -55,7 +55,7 @@ export default function ScanPage() {
     <>
       <div className="flex items-start justify-between gap-4">
         <div>
-          <p className="text-sm text-info"><Link href={`/projects/${scan.project}`} className="hover:text-accent">{scan.project_name}</Link> · {scan.scan_kind === 'RESCAN' ? 'Targeted re-scan' : 'Full scan'}</p>
+          <p className="text-sm text-info"><Link href={`/projects/${scan.project}`} className="hover:text-accent">{scan.project_name}</Link> · {scan.scan_kind === 'RESCAN' ? 'Targeted re-scan' : 'Full scan'}{scan.trigger === 'SCHEDULED' && ' · scheduled'}</p>
           <h1 className="mt-1 flex items-center gap-3 text-2xl font-semibold">Scan <span className="font-mono text-lg text-info">{scan.id.slice(0, 8)}</span>
             <ScanStatusBadge status={scan.status} /></h1>
           <p className="mt-1 text-sm text-info">Started {formatDate(scan.started_at || scan.created_at)}

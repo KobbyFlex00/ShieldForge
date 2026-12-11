@@ -15,7 +15,7 @@ from apps.projects.models import Project
 from sfcore import scope
 
 from . import tasks
-from .models import HeaderAudit, ScanJob, ScanToolRun, Vulnerability
+from .models import Alert, HeaderAudit, ScanJob, ScanSchedule, ScanToolRun, Vulnerability
 from .tools import headers as headers_tool
 from .tools import http
 
@@ -1073,3 +1073,151 @@ class AdminConsoleTests(Base):
         self.assertEqual(c.get("/api/v1/admin/audit-log/actions/").json()["actions"],
                          ["LOGIN", "LOGIN_FAILED", "SCAN_TRIGGERED"])
         self.assertEqual(self.client_for(self.dev).get("/api/v1/admin/audit-log/actions/").status_code, 403)
+
+
+class MonitoringTests(Base):
+    """Scheduled scans (Celery beat) and risk alerts (in-app + email)."""
+
+    def sched_url(self, project=None, run=False):
+        return f"/api/v1/projects/{(project or self.project).id}/schedule/{'run/' if run else ''}"
+
+    def put(self, user, project=None, **body):
+        body = {"enabled": True, "frequency": "DAILY", "attest": True, **body}
+        return self.client_for(user).put(self.sched_url(project), body, format="json")
+
+    def full_scan(self, score, findings=(), days_ago=0, status="COMPLETED", trigger="MANUAL"):
+        from datetime import timedelta
+        from django.utils import timezone
+        when = timezone.now() - timedelta(days=days_ago)
+        s = ScanJob.objects.create(project=self.project, scan_types=["DAST"], status=status, security_score=score,
+                                   created_at=when, completed_at=when, trigger=trigger, triggered_by=self.dev)
+        for title, sev, st, param in findings:
+            v = Vulnerability(scan_job=s, title=title, severity=sev, confidence="HIGH", source_tools=["ZAP"],
+                              status=st, cwe_id="CWE-89", endpoint_url="http://demo-target:5000/login", parameter=param)
+            from sfcore.fingerprint import fingerprint
+            v.fingerprint = fingerprint(v.cwe_id, v.endpoint_url, v.parameter, v.file_path)
+            v.save()
+        return s
+
+    # ---- schedule API
+    def test_get_default_schedule_is_disabled(self):
+        r = self.client_for(self.aud).get(self.sched_url())
+        self.assertEqual(r.status_code, 200)
+        self.assertFalse(r.data["enabled"])
+        self.assertIsNone(r.data["next_run_at"])
+
+    def test_enable_needs_attestation_and_is_audited(self):
+        self.assertEqual(self.put(self.dev, attest=False).status_code, 400)
+        r = self.put(self.dev, frequency="WEEKLY")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertTrue(r.data["enabled"])
+        self.assertEqual(r.data["attested_by_email"], "d@x.io")
+        self.assertEqual(r.data["effective_scan_types"], ["DAST", "HEADERS", "NMAP"])  # no source: no SAST
+        self.assertIsNotNone(r.data["next_run_at"])
+        self.assertTrue(AuditLog.objects.filter(action="SCHEDULE_UPDATED", entity_id=self.project.id).exists())
+
+    def test_disable_clears_next_run(self):
+        self.put(self.dev)
+        r = self.put(self.dev, enabled=False, attest=False)
+        self.assertEqual(r.status_code, 200)
+        self.assertIsNone(r.data["next_run_at"])
+
+    def test_access_rules(self):
+        self.assertEqual(self.put(self.aud).status_code, 403)          # auditors read only
+        self.assertEqual(self.put(self.dev2).status_code, 404)         # not their project
+        self.assertEqual(self.client_for(self.dev2).get(self.sched_url()).status_code, 404)
+        self.assertEqual(self.put(self.dev, project=self.unverified).status_code, 400)  # unverified project
+        self.assertEqual(self.put(self.dev, scan_types=["SAST"]).status_code, 400)       # SAST without source
+
+    # ---- running a schedule
+    def test_run_now_queues_a_scheduled_scan(self):
+        self.put(self.dev)
+        with self.captureOnCommitCallbacks(execute=True):
+            r = self.client_for(self.dev).post(self.sched_url(run=True))
+        self.assertEqual(r.status_code, 202, r.data)
+        self.assertEqual(r.data["outcome"], "QUEUED")
+        self.assertEqual(r.data["scan"]["trigger"], "SCHEDULED")
+        self.delay.assert_called_once_with(r.data["scan"]["id"])
+        log = AuditLog.objects.get(action="SCAN_TRIGGERED", entity_id=r.data["scan"]["id"])
+        self.assertTrue(log.details["scheduled"])
+        self.assertEqual(log.details["attested_by"], "d@x.io")
+        # a second run while that scan is active is refused
+        self.assertEqual(self.client_for(self.dev).post(self.sched_url(run=True)).status_code, 409)
+
+    def test_run_now_needs_an_enabled_schedule(self):
+        self.assertEqual(self.client_for(self.dev).post(self.sched_url(run=True)).status_code, 400)
+
+    def test_scope_failure_blocks_and_alerts(self):
+        self.put(self.dev)
+        self.recheck.side_effect = scope.ScopeError("lab mode is off for this host")
+        r = self.client_for(self.dev).post(self.sched_url(run=True))
+        self.assertEqual(r.status_code, 400)
+        self.assertFalse(ScanJob.objects.filter(project=self.project).exists())
+        self.assertTrue(AuditLog.objects.filter(action="SCHEDULED_SCAN_BLOCKED").exists())
+        alerts = Alert.objects.filter(kind="SCAN_BLOCKED")
+        self.assertEqual(sorted(a.recipient.email for a in alerts), ["a@x.io", "d@x.io"])  # owner + admin
+
+    def test_beat_dispatch_starts_due_schedules_once(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from . import monitor
+        self.put(self.dev)
+        ScanSchedule.objects.filter(project=self.project).update(next_run_at=timezone.now() - timedelta(minutes=1))
+        with self.captureOnCommitCallbacks(execute=True):
+            started = monitor.dispatch_due()
+        self.assertEqual([o for o, _, _ in started], ["QUEUED"])
+        s = ScanSchedule.objects.get(project=self.project)
+        self.assertGreater(s.next_run_at, timezone.now())        # moved to the next slot
+        self.assertEqual(s.last_outcome, "QUEUED")
+        self.assertEqual(monitor.dispatch_due(), [])             # not due any more
+        self.assertEqual(ScanJob.objects.filter(trigger="SCHEDULED").count(), 1)
+
+    # ---- alerts
+    def test_new_critical_finding_raises_alert_and_email(self):
+        from django.core import mail
+        from . import monitor
+        self.full_scan(100, days_ago=1)
+        scan = self.full_scan(75, [("SQL Injection", "CRITICAL", "OPEN", "username")])
+        with self.captureOnCommitCallbacks(execute=True):
+            made = monitor.after_scan(scan)
+        self.assertEqual(sorted(a.kind for a in made), ["NEW_FINDINGS", "NEW_FINDINGS", "SCORE_DROP", "SCORE_DROP"])
+        self.assertEqual(len(mail.outbox), 4)
+        self.assertIn("[ShieldForge] Demo:", mail.outbox[0].subject)
+        self.assertIn(f"/scans/{scan.id}", mail.outbox[0].body)
+        self.assertTrue(Alert.objects.filter(emailed_at__isnull=False).exists())
+
+    def test_first_scan_and_unchanged_scans_raise_nothing(self):
+        from . import monitor
+        first = self.full_scan(75, [("SQL Injection", "CRITICAL", "OPEN", "username")], days_ago=1)
+        self.assertEqual(monitor.after_scan(first), [])
+        again = self.full_scan(75, [("SQL Injection", "CRITICAL", "OPEN", "username")])
+        self.assertEqual(monitor.after_scan(again), [])
+
+    def test_regressed_fix_alert(self):
+        from . import monitor
+        self.full_scan(100, [("SQL Injection", "CRITICAL", "VERIFIED_FIXED", "username")], days_ago=1)
+        scan = self.full_scan(75, [("SQL Injection", "CRITICAL", "OPEN", "username")])
+        kinds = {a.kind for a in monitor.after_scan(scan)}
+        self.assertIn("REGRESSION", kinds)
+        self.assertNotIn("NEW_FINDINGS", kinds)
+
+    def test_failed_scheduled_scan_alerts(self):
+        from . import monitor
+        scan = self.full_scan(None, status="FAILED", trigger="SCHEDULED")
+        self.assertEqual({a.kind for a in monitor.after_scan(scan)}, {"SCAN_FAILED"})
+        manual = self.full_scan(None, status="FAILED")
+        self.assertEqual(monitor.after_scan(manual), [])
+
+    def test_alert_inbox_is_private(self):
+        from . import monitor
+        from sfcore.monitoring import AlertSpec
+        monitor.raise_alerts(self.project, None, [AlertSpec("SCORE_DROP", "MEDIUM", "t", "m")])
+        mine = self.client_for(self.dev)
+        self.assertEqual(mine.get("/api/v1/alerts/unread-count/").data["unread"], 1)
+        alert_id = mine.get("/api/v1/alerts/").data["results"][0]["id"]
+        self.assertEqual(self.client_for(self.dev2).post(f"/api/v1/alerts/{alert_id}/read/").status_code, 404)
+        self.assertEqual(self.client_for(self.dev2).get("/api/v1/alerts/").data["count"], 0)
+        self.assertEqual(mine.post(f"/api/v1/alerts/{alert_id}/read/").status_code, 200)
+        self.assertEqual(mine.get("/api/v1/alerts/?unread=true").data["count"], 0)
+        admin = self.client_for(self.admin)
+        self.assertEqual(admin.post("/api/v1/alerts/read-all/").data["updated"], 1)

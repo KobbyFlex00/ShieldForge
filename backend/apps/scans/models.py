@@ -27,8 +27,13 @@ class ScanJob(models.Model):
         PARTIAL = "PARTIAL"
         FAILED = "FAILED"
 
+    class Trigger(models.TextChoices):
+        MANUAL = "MANUAL"
+        SCHEDULED = "SCHEDULED"
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     project = models.ForeignKey("projects.Project", on_delete=models.CASCADE, related_name="scans")
+    trigger = models.CharField(max_length=10, choices=Trigger.choices, default=Trigger.MANUAL)
     triggered_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True,
                                      on_delete=models.SET_NULL, related_name="+")
     scan_kind = models.CharField(max_length=10, choices=Kind.choices, default=Kind.FULL)
@@ -182,3 +187,64 @@ class RemediationTemplate(models.Model):
     class Meta:
         db_table = "remediation_templates"
         constraints = [models.UniqueConstraint(fields=["cwe_id", "language"], name="uniq_template_cwe_lang")]
+
+
+class ScanSchedule(models.Model):
+    """Continuous monitoring: a recurring full scan of one project (at most one schedule per project)."""
+
+    class Frequency(models.TextChoices):
+        DAILY = "DAILY"
+        WEEKLY = "WEEKLY"
+
+    class Outcome(models.TextChoices):
+        QUEUED = "QUEUED"
+        BLOCKED = "BLOCKED"   # scope re-check or verification failed: nothing was scanned
+        BUSY = "BUSY"         # another scan of the project was still running
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    project = models.OneToOneField("projects.Project", on_delete=models.CASCADE, related_name="schedule")
+    enabled = models.BooleanField(default=False)
+    frequency = models.CharField(max_length=10, choices=Frequency.choices, default=Frequency.WEEKLY)
+    scan_types = models.JSONField(default=list)  # empty = every type the project supports at run time
+    next_run_at = models.DateTimeField(null=True, blank=True)
+    last_run_at = models.DateTimeField(null=True, blank=True)
+    last_outcome = models.CharField(max_length=10, choices=Outcome.choices, blank=True, default="")
+    last_scan = models.ForeignKey(ScanJob, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    # The standing authorization: who confirmed they may scan this target on a schedule, and when.
+    attested_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                    related_name="+")
+    attested_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "scan_schedules"
+        indexes = [models.Index(fields=["enabled", "next_run_at"], name="idx_schedules_due")]
+
+
+class Alert(models.Model):
+    """One notification for one recipient (the project owner and every active admin each get a row)."""
+
+    class Kind(models.TextChoices):
+        NEW_FINDINGS = "NEW_FINDINGS"
+        REGRESSION = "REGRESSION"
+        SCORE_DROP = "SCORE_DROP"
+        SCAN_BLOCKED = "SCAN_BLOCKED"
+        SCAN_FAILED = "SCAN_FAILED"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    recipient = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="alerts")
+    project = models.ForeignKey("projects.Project", on_delete=models.CASCADE, related_name="alerts")
+    scan = models.ForeignKey(ScanJob, null=True, blank=True, on_delete=models.SET_NULL, related_name="alerts")
+    kind = models.CharField(max_length=20, choices=Kind.choices)
+    severity = models.CharField(max_length=15, choices=Severity.choices)
+    title = models.CharField(max_length=200)
+    message = models.TextField(blank=True, default="")
+    findings = models.JSONField(default=list)  # ids of the findings involved
+    created_at = models.DateTimeField(default=timezone.now, editable=False)
+    read_at = models.DateTimeField(null=True, blank=True)
+    emailed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "alerts"
+        ordering = ["-created_at"]
+        indexes = [models.Index(fields=["recipient", "read_at"], name="idx_alerts_recipient_unread")]

@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { createContext, useContext, useEffect, useState } from 'react';
 import { canWrite, getUser, logout, restoreSession } from '../lib/api';
+import AlertBell from './AlertBell';
 
 const UserContext = createContext(null);
 export const useUser = () => useContext(UserContext);
@@ -49,6 +50,7 @@ export default function AppShell({ children }) {
               })}
             </nav>
             <div className="ml-auto flex items-center gap-3 text-sm">
+              <AlertBell />
               <span className="text-info">{user.full_name} · <span className="text-slate-300">{user.role.toLowerCase()}</span></span>
               <button onClick={async () => { await logout(); router.replace('/login'); }}
                 className="rounded-md border border-slate-700 px-2.5 py-1 text-xs hover:bg-slate-800">Sign out</button>

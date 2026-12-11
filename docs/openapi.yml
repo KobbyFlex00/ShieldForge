@@ -291,6 +291,96 @@ paths:
               schema:
                 $ref: '#/components/schemas/UserUpdate'
           description: ''
+  /api/v1/alerts/:
+    get:
+      operationId: alerts_list
+      description: The signed-in user's own alerts. Nobody can see or change another
+        user's alerts.
+      parameters:
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      - name: page_size
+        required: false
+        in: query
+        description: Number of results to return per page.
+        schema:
+          type: integer
+      - in: query
+        name: unread
+        schema:
+          type: boolean
+        description: Only unread alerts.
+      tags:
+      - alerts
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedAlertList'
+          description: ''
+  /api/v1/alerts/{id}/read/:
+    post:
+      operationId: alerts_read_create
+      description: The signed-in user's own alerts. Nobody can see or change another
+        user's alerts.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        description: A UUID string identifying this alert.
+        required: true
+      tags:
+      - alerts
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Alert'
+          description: ''
+  /api/v1/alerts/read-all/:
+    post:
+      operationId: alerts_read_all_create
+      description: The signed-in user's own alerts. Nobody can see or change another
+        user's alerts.
+      tags:
+      - alerts
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadAll'
+          description: ''
+  /api/v1/alerts/unread-count/:
+    get:
+      operationId: alerts_unread_count_retrieve
+      description: The signed-in user's own alerts. Nobody can see or change another
+        user's alerts.
+      tags:
+      - alerts
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnreadCount'
+          description: ''
   /api/v1/auth/login/:
     post:
       operationId: auth_login_create
@@ -545,6 +635,99 @@ paths:
               schema:
                 $ref: '#/components/schemas/Project'
           description: ''
+  /api/v1/projects/{id}/schedule/:
+    get:
+      operationId: projects_schedule_retrieve
+      description: The project's recurring-scan schedule (disabled defaults when none
+        is set).
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - projects
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Schedule'
+          description: ''
+        '404':
+          description: Project not found.
+    put:
+      operationId: projects_schedule_update
+      description: 'Create or change the schedule. Enabling needs `attest: true`;
+        the attestation is stored and audit-logged as the standing authorization for
+        every scheduled scan.'
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - projects
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ScheduleUpdate'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/ScheduleUpdate'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/ScheduleUpdate'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Schedule'
+          description: ''
+        '400':
+          description: Invalid or not attested.
+        '404':
+          description: Project not found.
+  /api/v1/projects/{id}/schedule/run/:
+    post:
+      operationId: projects_schedule_run_create
+      description: Runs the scheduled job immediately, exactly as the scheduler would
+        (same scope re-check, same alerts). Does not move the next scheduled run.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - projects
+      security:
+      - jwtAuth: []
+      responses:
+        '202':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunNow'
+          description: ''
+        '400':
+          description: Schedule disabled, or the scope re-check failed.
+        '404':
+          description: Project not found.
+        '409':
+          description: A scan is already active for this project.
   /api/v1/projects/{id}/source/:
     post:
       operationId: projects_source_create
@@ -891,6 +1074,68 @@ paths:
           description: A scan is already active for this project.
 components:
   schemas:
+    Alert:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        project:
+          type: string
+          format: uuid
+          readOnly: true
+        project_name:
+          type: string
+          readOnly: true
+        scan:
+          type: string
+          format: uuid
+          readOnly: true
+          nullable: true
+        kind:
+          allOf:
+          - $ref: '#/components/schemas/KindEnum'
+          readOnly: true
+        severity:
+          allOf:
+          - $ref: '#/components/schemas/SeverityEnum'
+          readOnly: true
+        title:
+          type: string
+          readOnly: true
+        message:
+          type: string
+          readOnly: true
+        findings:
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        read_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        emailed_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+      required:
+      - created_at
+      - emailed_at
+      - findings
+      - id
+      - kind
+      - message
+      - project
+      - project_name
+      - read_at
+      - scan
+      - severity
+      - title
     Allowlist:
       type: object
       properties:
@@ -1166,6 +1411,14 @@ components:
         * `OPEN` - OPEN
         * `FIX_CLAIMED` - FIX_CLAIMED
         * `FALSE_POSITIVE` - FALSE_POSITIVE
+    FrequencyEnum:
+      enum:
+      - DAILY
+      - WEEKLY
+      type: string
+      description: |-
+        * `DAILY` - Daily
+        * `WEEKLY` - Weekly
     HeaderAudit:
       type: object
       properties:
@@ -1215,6 +1468,20 @@ components:
       description: |-
         * `HEADER` - Header
         * `COOKIE` - Cookie
+    KindEnum:
+      enum:
+      - NEW_FINDINGS
+      - REGRESSION
+      - SCORE_DROP
+      - SCAN_BLOCKED
+      - SCAN_FAILED
+      type: string
+      description: |-
+        * `NEW_FINDINGS` - New Findings
+        * `REGRESSION` - Regression
+        * `SCORE_DROP` - Score Drop
+        * `SCAN_BLOCKED` - Scan Blocked
+        * `SCAN_FAILED` - Scan Failed
     LanguageEnum:
       enum:
       - PHP
@@ -1277,6 +1544,29 @@ components:
       - service_name
       - service_version
       - state
+    PaginatedAlertList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Alert'
     PaginatedAllowlistList:
       type: object
       required:
@@ -1655,6 +1945,13 @@ components:
         * `GIT` - Git
         * `ZIP` - Zip
         * `NONE` - None
+    ReadAll:
+      type: object
+      properties:
+        updated:
+          type: integer
+      required:
+      - updated
     RoleEnum:
       enum:
       - ADMIN
@@ -1665,6 +1962,18 @@ components:
         * `ADMIN` - Admin
         * `DEVELOPER` - Developer
         * `AUDITOR` - Auditor
+    RunNow:
+      type: object
+      properties:
+        outcome:
+          $ref: '#/components/schemas/ScheduleOutcomeEnum'
+        scan:
+          allOf:
+          - $ref: '#/components/schemas/Scan'
+          nullable: true
+      required:
+      - outcome
+      - scan
     Scan:
       type: object
       properties:
@@ -1685,6 +1994,10 @@ components:
         scan_kind:
           allOf:
           - $ref: '#/components/schemas/ScanKindEnum'
+          readOnly: true
+        trigger:
+          allOf:
+          - $ref: '#/components/schemas/TriggerEnum'
           readOnly: true
         rescan_finding:
           type: string
@@ -1744,6 +2057,7 @@ components:
       - status
       - target_url
       - tool_runs
+      - trigger
       - triggered_by_email
     ScanKindEnum:
       enum:
@@ -1779,6 +2093,105 @@ components:
         * `SAST` - SAST
         * `HEADERS` - HEADERS
         * `NMAP` - NMAP
+    Schedule:
+      type: object
+      properties:
+        project:
+          type: string
+          format: uuid
+          readOnly: true
+        enabled:
+          type: boolean
+          readOnly: true
+        frequency:
+          allOf:
+          - $ref: '#/components/schemas/FrequencyEnum'
+          readOnly: true
+        scan_types:
+          readOnly: true
+        effective_scan_types:
+          type: array
+          items:
+            type: string
+          readOnly: true
+          description: The scan types the next run will use (SAST only when source
+            code is linked).
+        next_run_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        last_run_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        last_outcome:
+          allOf:
+          - $ref: '#/components/schemas/ScheduleOutcomeEnum'
+          readOnly: true
+        last_scan:
+          type: string
+          format: uuid
+          readOnly: true
+          nullable: true
+        attested_by_email:
+          type: string
+          format: email
+          readOnly: true
+        attested_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - attested_at
+      - attested_by_email
+      - effective_scan_types
+      - enabled
+      - frequency
+      - last_outcome
+      - last_run_at
+      - last_scan
+      - next_run_at
+      - project
+      - scan_types
+      - updated_at
+    ScheduleOutcomeEnum:
+      enum:
+      - QUEUED
+      - BLOCKED
+      - BUSY
+      type: string
+      description: |-
+        * `QUEUED` - Queued
+        * `BLOCKED` - Blocked
+        * `BUSY` - Busy
+    ScheduleUpdate:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+        frequency:
+          $ref: '#/components/schemas/FrequencyEnum'
+        scan_types:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScanTypesEnum'
+          description: Empty or omitted = every type the project supports.
+        attest:
+          type: boolean
+          writeOnly: true
+          default: false
+          description: 'Required when enabled: the caller confirms they are authorized
+            to scan this target on a recurring basis.'
+      required:
+      - enabled
+      - frequency
     Session:
       type: object
       description: 'Response of login/refresh. The refresh token is never in the body:
@@ -1898,6 +2311,21 @@ components:
       required:
       - attest
       - project
+    TriggerEnum:
+      enum:
+      - MANUAL
+      - SCHEDULED
+      type: string
+      description: |-
+        * `MANUAL` - Manual
+        * `SCHEDULED` - Scheduled
+    UnreadCount:
+      type: object
+      properties:
+        unread:
+          type: integer
+      required:
+      - unread
     User:
       type: object
       properties:

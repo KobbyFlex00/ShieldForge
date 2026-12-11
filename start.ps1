@@ -171,6 +171,7 @@ if (Test-Port 3000) {
     Wait-Until { Test-Port 3000 } 120 'The web app'
 }
 Write-Ok 'Web app is up on http://localhost:3000'
+Write-Ok 'Alert emails (Mailpit test inbox): http://localhost:8025'
 
 if ($firstRun) {
     Write-Host "`n    Demo target: register a project with URL http://demo-target:5000 (it is allowlisted as a lab target)."

@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { api, listOf } from '../lib/api';
-import { ErrorBox, Loading, ScanStatusBadge, ScoreBadge, SeverityCounts, formatDate } from './ui';
+import { Badge, ErrorBox, Loading, ScanStatusBadge, ScoreBadge, SeverityCounts, formatDate } from './ui';
 
 const ACTIVE = ['QUEUED', 'RUNNING'];
 
@@ -43,6 +43,7 @@ export default function ScanHistory({ project, limit = 50, showProject = !projec
             <td className="py-2.5"><Link href={`/scans/${s.id}`} className="text-accent hover:underline">{formatDate(s.created_at)}</Link></td>
             {showProject && <td className="py-2.5">{s.project_name}</td>}
             <td className="py-2.5 text-slate-300">{s.scan_kind === 'RESCAN' ? 'Re-scan' : 'Full'}
+              {s.trigger === 'SCHEDULED' && <span className="ml-1.5"><Badge tone="accent">Scheduled</Badge></span>}
               <span className="ml-1 text-xs text-info">({s.scan_types.join(', ')})</span></td>
             <td className="py-2.5"><ScanStatusBadge status={s.status} /></td>
             <td className="py-2.5 text-right"><ScoreBadge score={s.security_score} /></td>

@@ -49,10 +49,10 @@ def expire_stale_scans(project):
         finalize(scan)
 
 
-def create_scan(project, user, scan_types, rescan_finding=None):
+def create_scan(project, user, scan_types, rescan_finding=None, trigger=ScanJob.Trigger.MANUAL):
     kind = ScanJob.Kind.RESCAN if rescan_finding is not None else ScanJob.Kind.FULL
     scan = ScanJob.objects.create(project=project, triggered_by=user, scan_types=list(scan_types),
-                                  scan_kind=kind, rescan_finding=rescan_finding)
+                                  scan_kind=kind, rescan_finding=rescan_finding, trigger=trigger)
     ScanToolRun.objects.bulk_create([ScanToolRun(scan_job=scan, tool=TYPE_TO_TOOL[t]) for t in scan_types])
     return scan
 

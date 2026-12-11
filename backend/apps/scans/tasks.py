@@ -6,7 +6,7 @@ from django.utils import timezone
 from apps.projects import source
 from sfcore import scope
 
-from . import services
+from . import monitor, services
 from .models import ScanJob, ScanToolRun
 from .tools import headers, nmap, semgrep, zap
 
@@ -43,3 +43,13 @@ def run_scan(scan_id):
             services.verify_rescan(scan)  # no-op for full scans; failed tools give UNKNOWN (stays FIX_CLAIMED)
         except Exception:  # noqa: BLE001
             services.log.exception("Re-scan verification failed for scan %s", scan.id)
+        try:
+            monitor.after_scan(scan)  # risk alerts: new high-risk findings, regressed fixes, score drops
+        except Exception:  # noqa: BLE001
+            services.log.exception("Alert evaluation failed for scan %s", scan.id)
+
+
+@shared_task
+def dispatch_due_schedules():
+    """Celery beat, every minute: start each scheduled scan that is due."""
+    return [outcome for outcome, _, _ in monitor.dispatch_due()]

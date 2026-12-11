@@ -127,6 +127,7 @@ SPECTACULAR_SETTINGS = {
     "DESCRIPTION": "Unified web application security platform (Doc 05 contract).",
     "VERSION": "1.1.0",
     "SERVE_INCLUDE_SCHEMA": False,
+    "ENUM_NAME_OVERRIDES": {"ScheduleOutcomeEnum": "apps.scans.models.ScanSchedule.Outcome"},
 }
 
 SIMPLE_JWT = {
@@ -178,6 +179,19 @@ CELERY_ACCEPT_CONTENT = ["json"]
 CELERY_TASK_TIME_LIMIT = 60 * 30
 CELERY_TASK_ACKS_LATE = True
 CELERY_WORKER_PREFETCH_MULTIPLIER = 1  # scans are long; don't let one worker hoard queued jobs
+CELERY_BEAT_SCHEDULE = {  # the `beat` service; scheduled scans themselves run on the normal worker
+    "dispatch-due-schedules": {"task": "apps.scans.tasks.dispatch_due_schedules", "schedule": 60.0},
+}
+
+# Alert email. Locally this is Mailpit, a test inbox (web UI http://localhost:8025) that never delivers
+# mail anywhere. With EMAIL_HOST unset, emails are printed to the log instead.
+EMAIL_HOST = os.environ.get("EMAIL_HOST", "")
+EMAIL_PORT = int(os.environ.get("EMAIL_PORT", "1025"))
+EMAIL_BACKEND = ("django.core.mail.backends.smtp.EmailBackend" if EMAIL_HOST
+                 else "django.core.mail.backends.console.EmailBackend")
+EMAIL_TIMEOUT = 10
+DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "ShieldForge <alerts@shieldforge.local>")
+FRONTEND_URL = os.environ.get("FRONTEND_URL", "http://localhost:3000")  # for links in alert emails
 
 if not DEBUG:
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")

@@ -36,7 +36,7 @@ class ScanSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ScanJob
-        fields = ["id", "project", "project_name", "target_url", "scan_kind", "rescan_finding", "scan_types", "status",
+        fields = ["id", "project", "project_name", "target_url", "scan_kind", "trigger", "rescan_finding", "scan_types", "status",
                   "security_score", "triggered_by_email", "created_at", "started_at", "completed_at",
                   "tool_runs", "finding_counts"]
         read_only_fields = fields
